@@ -19,6 +19,16 @@ ctypes.windll.user32.GetSystemMetrics.side_effect = lambda axis: (1920, 1080)[ax
 import main  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def polish_interface():
+    """The suite asserts the Polish reference texts; never leak a language switch."""
+    from core import i18n
+
+    i18n.set_language("pl")
+    yield
+    i18n.set_language("pl")
+
+
 @pytest.fixture
 def real_cv2():
     """Pure image operations are safe; capture access remains mocked."""
@@ -35,6 +45,14 @@ def app(tmp_path, monkeypatch):
 
     store = CursorProfileStore(tmp_path / "cursor_profile.json")
     monkeypatch.setattr(main, "CursorProfileStore", lambda: store)
+    from core.app_settings import SettingsStore
+
+    settings_store = SettingsStore(tmp_path / "settings.json")
+    monkeypatch.setattr(main, "SettingsStore", lambda: settings_store)
+    monkeypatch.setattr(main, "DwellOverlay", lambda master: MagicMock())
+    monkeypatch.setattr(main, "GlobalHotkey", lambda callback: MagicMock(registered=True))
+    monkeypatch.setattr(main, "TrayIcon", lambda on_command, is_running: MagicMock(active=False))
+    monkeypatch.setattr(main, "apply_icon", lambda window: None)
     instance = main.AeroAssistApp.__new__(main.AeroAssistApp)
     instance.title = MagicMock()
     instance.geometry = MagicMock()

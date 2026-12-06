@@ -9,6 +9,7 @@ import mediapipe as mp
 import numpy as np
 
 from core.cursor_controller import CursorController
+from core.dwell import DwellClicker
 
 # ----------------- Win32 API & SendInput -----------------
 user32 = ctypes.windll.user32
@@ -76,7 +77,8 @@ def win32_scroll(delta):
     inp = INPUT()
     inp.type = INPUT_MOUSE
     inp.mi.dwFlags = MOUSEEVENTF_WHEEL
-    inp.mi.mouseData = delta
+    # mouseData is a DWORD; negative wheel deltas are passed as two's complement.
+    inp.mi.mouseData = delta & 0xFFFFFFFF
     user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
 
 
@@ -101,9 +103,21 @@ class VisionTracker:
             min_tracking_confidence=0.45,
         )
 
+        # (left, top, width, height) of the area the head-controlled cursor covers.
+        self.monitor = (0, 0, self.screen_w, self.screen_h)
         self.cursor_controller = CursorController(self.screen_w, self.screen_h)
         self._calibration_collecting = threading.Event()
         self._head_position = None
+        self._last_ear = None
+
+        # Eye gestures can be switched off (dwell click only) and tuned in settings.
+        self.eye_gestures_enabled = True
+        self.ASSISTANT_HOLD = 1.5
+        self.BASE_SCROLL_INTERVAL = 0.12
+        self._eye_threshold_fixed = False
+        self.dwell = DwellClicker()
+        self.dwell_enabled = False
+        self._dwell_ring = None
 
         self.calibration_ear = []
         self.calibration_nose_x = []
@@ -123,11 +137,21 @@ class VisionTracker:
         self.right_scroll_triggered = False
 
         # Скролл при удержании правого глаза + наклон головы вверх/вниз
+        # Holding the right eye with the head raised/lowered scrolls continuously
+        # (one wheel notch per interval) and freezes the cursor over the page.
         self.scroll_active = False
         self.last_scroll_time = 0.0
-        self.SCROLL_THRESHOLD = 0.08
-        self.SCROLL_COOLDOWN = 0.10
-        self.SCROLL_AMOUNT = 3 * WHEEL_DELTA
+        self.SCROLL_THRESHOLD = 0.035  # nose offset without five-point calibration
+        self.SCROLL_MIN_THRESHOLD = 0.012
+        self.SCROLL_RANGE_FRACTION = 0.35  # of the calibrated up/down head range
+        self.SCROLL_INTERVAL = 0.12
+        self.SCROLL_AMOUNT = WHEEL_DELTA
+
+        # A wink squints the other eye as well, often below the blink threshold.
+        # It still counts as a one-eye gesture while the other eye stays clearly
+        # more open; otherwise it read as "both eyes closed".
+        self.WINK_RATIO = 1.3
+        self.WINK_OPEN_FACTOR = 0.8
 
         # Ассистент (> 1.5 сек удержания обоих глаз)
         self.eyes_closed_start = None
@@ -180,17 +204,94 @@ class VisionTracker:
             self._calibration_collecting.clear()
         self.reset_cursor()
 
+    def _update_dwell(self, position, now):
+        if not self.dwell_enabled:
+            return
+        if self.dwell.update(position, now):
+            win32_click()
+            self.last_click_time = now
+            print("[КЛИК] Клик по зависанию курсора")
+        progress = self.dwell.progress
+        self._dwell_ring = (
+            (progress, (position[0] + self.monitor[0], position[1] + self.monitor[1]))
+            if progress > 0
+            else None
+        )
+
     def get_head_position(self):
         return self._head_position
 
+    def get_ear(self):
+        """``(left, right)`` eye aspect ratios of the last frame, or None without a face."""
+        return self._last_ear
+
+    def set_monitor(self, rect):
+        """Cover another screen area; ``rect`` is (left, top, width, height) in pixels."""
+        left, top, width, height = (int(v) for v in rect)
+        self.monitor = (left, top, width, height)
+        self.screen_w, self.screen_h = width, height
+        self.cursor_controller.set_screen(width, height)
+        self.dwell.reset()
+
+    def set_blink_threshold(self, value):
+        """Use a measured threshold; None goes back to the automatic start-up estimate."""
+        if value is None:
+            self._eye_threshold_fixed = False
+            return
+        self.blink_threshold = float(value)
+        self._eye_threshold_fixed = True
+
+    def configure_gestures(
+        self, enabled=None, double_click_hold=None, assistant_hold=None, scroll_speed=None
+    ):
+        if enabled is not None:
+            self.eye_gestures_enabled = bool(enabled)
+        if double_click_hold is not None:
+            self.LEFT_HOLD_THRESHOLD = float(double_click_hold)
+        if assistant_hold is not None:
+            self.ASSISTANT_HOLD = float(assistant_hold)
+        if scroll_speed is not None:
+            self.SCROLL_INTERVAL = self.BASE_SCROLL_INTERVAL / float(scroll_speed)
+
+    def configure_dwell(self, enabled=None, seconds=None, radius=None):
+        if enabled is not None:
+            self.dwell_enabled = bool(enabled)
+            self._dwell_ring = None
+        self.dwell.configure(seconds=seconds, radius=radius)
+
+    def get_dwell_ring(self):
+        """``(progress, (x, y))`` in screen pixels while a dwell click is charging."""
+        return self._dwell_ring
+
+    def scroll_direction(self, nose_y):
+        """+1 = scroll up (head raised), -1 = scroll down, 0 = inside the neutral band."""
+        calibration = self.cursor_controller.calibration
+        if calibration is not None:
+            offset = nose_y - calibration.center_y
+            reach = (
+                calibration.center_y - calibration.top_y
+                if offset < 0
+                else calibration.bottom_y - calibration.center_y
+            )
+            threshold = max(self.SCROLL_MIN_THRESHOLD, reach * self.SCROLL_RANGE_FRACTION)
+        else:
+            offset = nose_y - self.center_y
+            threshold = self.SCROLL_THRESHOLD
+        if abs(offset) <= threshold:
+            return 0
+        return 1 if offset < 0 else -1
+
     def process_frame(self, frame, on_assistant_trigger=None, on_shutdown_trigger=None):
         self._head_position = None
+        self._last_ear = None
         frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         results = self.face_mesh.process(frame_rgb)
         self._preview_landmarks = None
 
         if not results.multi_face_landmarks:
             self.reset_cursor()
+            self.dwell.reset()
+            self._dwell_ring = None
             return
 
         landmarks = results.multi_face_landmarks[0].landmark
@@ -207,6 +308,7 @@ class VisionTracker:
         left_ear = self.calculate_ear(landmarks, 159, 145, 33, 133)
         self._head_position = (nose.x, nose.y)
         right_ear = self.calculate_ear(landmarks, 386, 374, 362, 263)
+        self._last_ear = (float(left_ear), float(right_ear))
         avg_ear = (left_ear + right_ear) / 2.0
 
         # 1. Автокалибровка посадки и разреза глаз (первые 25 кадров)
@@ -217,7 +319,8 @@ class VisionTracker:
 
             if len(self.calibration_ear) >= 25:
                 normal_open_ear = float(np.median(self.calibration_ear))
-                self.blink_threshold = normal_open_ear * 0.65
+                if not self._eye_threshold_fixed:
+                    self.blink_threshold = normal_open_ear * 0.65
                 self.center_x = float(np.median(self.calibration_nose_x))
                 self.center_y = float(np.median(self.calibration_nose_y))
                 self.is_calibrated = True
@@ -228,7 +331,17 @@ class VisionTracker:
 
         left_closed = left_ear < self.blink_threshold
         right_closed = right_ear < self.blink_threshold
-        both_closed = left_closed and right_closed
+        open_floor = self.blink_threshold * self.WINK_OPEN_FACTOR
+        left_wink = left_closed and (
+            not right_closed or right_ear >= max(open_floor, left_ear * self.WINK_RATIO)
+        )
+        right_wink = right_closed and (
+            not left_closed or left_ear >= max(open_floor, right_ear * self.WINK_RATIO)
+        )
+        both_closed = left_closed and right_closed and not (left_wink or right_wink)
+        if not self.eye_gestures_enabled:
+            # Head/dwell control only: blinking must never click, scroll or pause.
+            left_wink = right_wink = both_closed = False
 
         # 2. Пауза отслеживания (4 быстрых моргания обоими глазами)
         if both_closed:
@@ -254,7 +367,9 @@ class VisionTracker:
         if both_closed:
             if self.eyes_closed_start is None:
                 self.eyes_closed_start = now
-            elif (now - self.eyes_closed_start > 1.5) and not self.assistant_triggered:
+            elif (
+                now - self.eyes_closed_start > self.ASSISTANT_HOLD
+            ) and not self.assistant_triggered:
                 self.assistant_triggered = True
                 print("[ГОЛОС] Запуск ассистента...")
                 if on_assistant_trigger:
@@ -264,15 +379,27 @@ class VisionTracker:
             self.assistant_triggered = False
 
         # 4. Движение курсора
-        if not self._calibration_collecting.is_set():
+        # The cursor stays put while the right eye is held, so tilting the head to
+        # scroll does not drag it off the page (also steadies right clicks).
+        if not self._calibration_collecting.is_set() and not right_wink:
             position = self.cursor_controller.update_head(
                 nose.x, nose.y, self.center_x, self.center_y
             )
             if position is not None:
-                win32_move(round(position[0]), round(position[1]))
+                win32_move(
+                    round(position[0]) + self.monitor[0], round(position[1]) + self.monitor[1]
+                )
+                self._update_dwell(position, now)
+            else:
+                self.dwell.reset()
+                self._dwell_ring = None
+        else:
+            # Frozen cursor (wizards, scrolling): a dwell click must not fire meanwhile.
+            self.dwell.reset()
+            self._dwell_ring = None
 
         # 5. Клики глазом: левый — ЛКМ (короткое моргание) / двойной клик (зажатие левого глаза)
-        if left_closed and not right_closed:
+        if left_wink:
             if self.left_eye_closed_start is None:
                 self.left_eye_closed_start = now
         else:
@@ -282,31 +409,29 @@ class VisionTracker:
                 if (now - self.last_click_time) > 0.35:
                     if hold_duration >= self.LEFT_HOLD_THRESHOLD:
                         win32_double_click()
+                        self.dwell.reset()
                         self.last_click_time = now
                         print("[КЛИК] Двойной левый клик (зажатие)")
                     else:
                         win32_click()
+                        self.dwell.reset()
                         self.last_click_time = now
                         print("[КЛИК] Левый клик по окну")
 
         # 6. Правый глаз — ПКМ или скролл (при удержании правого глаза + наклон головы)
-        if right_closed and not left_closed:
+        if right_wink:
             if self.right_eye_closed_start is None:
                 self.right_eye_closed_start = now
                 self.right_scroll_triggered = False
-            # Скролл только если правый глаз зажат и голова наклонена
-            head_offset_y = nose.y - self.center_y
-            if abs(head_offset_y) > self.SCROLL_THRESHOLD:
-                if (
-                    not self.right_scroll_triggered
-                    and (now - self.last_scroll_time) > self.SCROLL_COOLDOWN
-                ):
-                    delta = -self.SCROLL_AMOUNT if head_offset_y < 0 else self.SCROLL_AMOUNT
-                    win32_scroll(delta)
-                    self.last_scroll_time = now
-                    self.right_scroll_triggered = True
-                    direction = "вверх" if head_offset_y < 0 else "вниз"
-                    print(f"[СКРОЛЛ] {direction} ({delta})")
+            # Скролл, пока правый глаз зажат и голова наклонена
+            direction = self.scroll_direction(nose.y)
+            if direction and now - self.last_scroll_time >= self.SCROLL_INTERVAL:
+                # Positive wheel delta scrolls up (head raised), negative scrolls down.
+                win32_scroll(direction * self.SCROLL_AMOUNT)
+                self.last_scroll_time = now
+                if not self.right_scroll_triggered:
+                    print(f"[СКРОЛЛ] {'вверх' if direction > 0 else 'вниз'}")
+                self.right_scroll_triggered = True
         else:
             if self.right_eye_closed_start is not None and not self.right_scroll_triggered:
                 hold_duration = now - self.right_eye_closed_start

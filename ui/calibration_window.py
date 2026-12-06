@@ -7,17 +7,19 @@ import tkinter as tk
 import customtkinter as ctk
 
 from core.calibration import MIN_SAMPLES, POINTS, CalibrationError
+from core.i18n import t
 
 logger = logging.getLogger(__name__)
-INSTRUCTIONS = (
-    "Ustaw głowę w wygodnej, neutralnej pozycji.",
-    "Obróć lub pochyl głowę wygodnie w lewo.",
-    "Obróć lub pochyl głowę wygodnie w prawo.",
-    "Skieruj głowę wygodnie w górę.",
-    "Skieruj głowę wygodnie w dół.",
-)
-NAMES = ("Środek", "Lewo", "Prawo", "Góra", "Dół")
 LOCATIONS = ((0.5, 0.5), (0.1, 0.5), (0.9, 0.5), (0.5, 0.15), (0.5, 0.85))
+# With head control the head points at the "collect" button when it is
+# activated, so samples are ignored briefly while the user moves into the pose.
+SETTLE_SECONDS = 2.5
+CAPTURE_TIMEOUT = 15.0
+# The cursor follows the nose, so the user cannot hold a pose and click a button
+# at the same time. After "start" the points run hands-free with the cursor
+# frozen; it is released only for the preview (save) or when a point fails.
+AUTO_NEXT_MS = 1200
+LIVE_GAIN = 4.0
 
 
 class CalibrationWindow(ctk.CTkToplevel):
@@ -35,8 +37,12 @@ class CalibrationWindow(ctk.CTkToplevel):
         self._closed = False
         self._last_sample = None
         self._capture_started = None
+        self._settle_until = None
+        self._live_position = None
+        self.settle_seconds = SETTLE_SECONDS
+        self._auto_job = None
         self._focus_index = 0
-        self.title("Kalibracja kursora — ruchy głowy")
+        self.title(t("calib_window_title"))
         scale = self._get_window_scaling()
         self.geometry(
             f"{min(1000, int(self.winfo_screenwidth() / scale) - 80)}x"
@@ -47,11 +53,11 @@ class CalibrationWindow(ctk.CTkToplevel):
         self.protocol("WM_DELETE_WINDOW", self.cancel)
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(2, weight=1)
-        self.heading = ctk.CTkLabel(self, text="Kalibracja kursora", font=("Arial", 22, "bold"))
+        self.heading = ctk.CTkLabel(self, text=t("calib_title"), font=("Arial", 22, "bold"))
         self.heading.grid(row=0, column=0, padx=16, pady=(16, 8))
         self.instructions = ctk.CTkLabel(
             self,
-            text="Kalibracja pomoże dopasować ruch kursora do Twoich ruchów głowy.",
+            text=t("calib_intro"),
             wraplength=420,
         )
         self.instructions.grid(row=1, column=0, padx=16, pady=8)
@@ -60,7 +66,7 @@ class CalibrationWindow(ctk.CTkToplevel):
         self.target.bind("<Configure>", self._draw_target)
         self.status = ctk.CTkLabel(
             self,
-            text="Kalibracja jest opcjonalna. Poruszaj głową w wygodnym zakresie.",
+            text=t("calib_intro_status"),
             wraplength=420,
         )
         self.status.grid(row=3, column=0, padx=16, pady=4)
@@ -70,13 +76,15 @@ class CalibrationWindow(ctk.CTkToplevel):
         controls = ctk.CTkFrame(self, fg_color="transparent")
         controls.grid(row=5, column=0, padx=16, pady=(0, 16), sticky="ew")
         controls.grid_columnconfigure((0, 1), weight=1)
-        self.primary = ctk.CTkButton(controls, text="Rozpocznij kalibrację", command=self.start)
-        self.next_button = ctk.CTkButton(controls, text="Dalej", command=self.advance)
-        self.previous = ctk.CTkButton(controls, text="Poprzedni punkt", command=self.go_back)
-        self.repeat = ctk.CTkButton(controls, text="Powtórz punkt", command=self.capture)
-        self.save_button = ctk.CTkButton(controls, text="Zapisz kalibrację", command=self.save)
-        self.defaults = ctk.CTkButton(controls, text="Przywróć domyślne", command=self.restore)
-        self.cancel_button = ctk.CTkButton(controls, text="Anuluj", command=self.cancel)
+        self.primary = ctk.CTkButton(controls, text=t("calib_start"), command=self.start)
+        self.next_button = ctk.CTkButton(controls, text=t("btn_next"), command=self._next_clicked)
+        self.previous = ctk.CTkButton(controls, text=t("btn_previous"), command=self.go_back)
+        self.repeat = ctk.CTkButton(controls, text=t("btn_repeat_point"), command=self.capture)
+        self.save_button = ctk.CTkButton(
+            controls, text=t("btn_save_calibration"), command=self.save
+        )
+        self.defaults = ctk.CTkButton(controls, text=t("restore_default"), command=self.restore)
+        self.cancel_button = ctk.CTkButton(controls, text=t("btn_cancel"), command=self.cancel)
         self.buttons = [
             self.primary,
             self.next_button,
@@ -100,11 +108,13 @@ class CalibrationWindow(ctk.CTkToplevel):
     def _update_buttons(self):
         collecting = self.stage == "collecting"
         self.primary.configure(
-            text="Zbierz próbki"
+            text=t("btn_collect")
             if collecting
-            else ("Powtórz kalibrację" if self.stage == "preview" else "Rozpocznij kalibrację"),
+            else (t("calib_repeat") if self.stage == "preview" else t("calib_start")),
             command=self.capture if collecting else self.start,
-            state="disabled" if self.capturing else "normal",
+            # Disabled while hands-free collection runs: a blink-click at the frozen
+            # cursor must not restart the point.
+            state="disabled" if self.capturing or self._auto_job is not None else "normal",
         )
         self.next_button.configure(
             state="normal"
@@ -155,25 +165,72 @@ class CalibrationWindow(ctk.CTkToplevel):
             )
             if active:
                 self.target.create_text(
-                    x, y + 34, text=NAMES[index], fill="white", font=("Arial", 14)
+                    x, y + 34, text=t(f"name_{index}"), fill="white", font=("Arial", 14)
                 )
+        self._draw_live()
+
+    def _draw_live(self):
+        """Show where the head currently is, so the user sees the effect of moving."""
+        self.target.delete("live")
+        position = self._live_position
+        if position is None:
+            return
+        width, height = self.target.winfo_width(), self.target.winfo_height()
+        center = self.manager.points.get("center")
+        if center is None:
+            nx, ny = position
+        else:
+            # Head offsets are small; amplify them relative to the measured center.
+            nx = 0.5 + (position[0] - center[0]) * LIVE_GAIN
+            ny = 0.5 + (position[1] - center[1]) * LIVE_GAIN
+        x = min(1.0, max(0.0, nx)) * width
+        y = min(1.0, max(0.0, ny)) * height
+        self.target.create_oval(
+            x - 9, y - 9, x + 9, y + 9, fill="#06d6a0", outline="white", tags="live"
+        )
 
     def start(self):
         if not self.on_begin():
-            self.status.configure(text="Poczekaj na zatrzymanie kamery i spróbuj ponownie.")
+            self.status.configure(text=t("wait_for_camera_stop"))
             return
         self.manager.begin()
         self.stage, self.step, self.capturing = "collecting", 0, False
         self._show_step()
+        self.capture()
+
+    def _cancel_auto(self):
+        if self._auto_job is not None:
+            try:
+                self.after_cancel(self._auto_job)
+            except Exception:
+                pass
+            self._auto_job = None
+
+    def _next_clicked(self):
+        self._cancel_auto()
+        self._auto_next()
+
+    def _auto_next(self):
+        self._auto_job = None
+        if self._closed or self.stage != "collecting" or self.capturing:
+            return
+        if POINTS[self.step] not in self.manager.points:
+            return
+        self.advance()
+        if self.stage != "collecting":
+            return
+        if POINTS[self.step] in self.manager.points:
+            # Already measured (after repeating an earlier point): keep going.
+            self._auto_next()
+        else:
+            self.capture()
 
     def _show_step(self):
-        self.heading.configure(text=f"Punkt {self.step + 1}/5 — {NAMES[self.step]}")
-        self.instructions.configure(
-            text=INSTRUCTIONS[self.step] + " Gdy pozycja będzie wygodna, wybierz „Zbierz próbki”."
+        self.heading.configure(
+            text=t("point_heading", number=self.step + 1, name=t(f"name_{self.step}"))
         )
-        self.status.configure(
-            text="Nie wykonuj ruchu oczami zamiast głową. Utrzymaj wygodną pozycję."
-        )
+        self.instructions.configure(text=t(f"instr_{self.step}") + t("auto_collect_hint"))
+        self.status.configure(text=t("head_not_eyes"))
         self.progress.set(0)
         self._update_buttons()
         self._draw_target()
@@ -181,18 +238,23 @@ class CalibrationWindow(ctk.CTkToplevel):
     def capture(self):
         if self.stage != "collecting":
             return
+        self._cancel_auto()
         if not self.on_begin():
-            self.tracking_unavailable("Kamera nie jest jeszcze gotowa. Spróbuj ponownie.")
+            self.tracking_unavailable(t("camera_not_ready"))
             return
         self.manager.begin_step(POINTS[self.step])
         self.on_collect(True)
         self.capturing = True
         self._last_sample = None
+        self._settle_until = None
         self._capture_started = time.monotonic()
-        self.status.configure(text="Zbieranie próbek… utrzymaj głowę nieruchomo.")
+        self.status.configure(text=t("take_pose"))
         self._update_buttons()
 
     def receive_sample(self, sample):
+        if self.stage == "collecting" and sample.position is not None:
+            self._live_position = sample.position
+            self._draw_live()
         if not self.capturing or self.stage != "collecting":
             return
         if self._last_sample is not None and sample.captured_at <= self._last_sample:
@@ -200,20 +262,38 @@ class CalibrationWindow(ctk.CTkToplevel):
         if self._last_sample is not None and sample.captured_at - self._last_sample > 1.0:
             self.manager.interrupt_step()
         self._last_sample = sample.captured_at
+        if self._settle_until is None:
+            # Count from the first live frame: the camera may still be starting.
+            self._settle_until = sample.captured_at + self.settle_seconds
+        if sample.captured_at < self._settle_until:
+            remaining = self._settle_until - sample.captured_at
+            self.status.configure(
+                text=t(
+                    "collect_countdown",
+                    instruction=t(f"instr_{self.step}"),
+                    seconds=remaining,
+                )
+            )
+            return
         complete = self.manager.add_sample(sample.position)
         self.progress.set(len(self.manager.samples) / MIN_SAMPLES)
         if sample.position is None:
-            self.status.configure(text="Nie wykryto twarzy. Ustaw głowę w polu kamery.")
+            self.status.configure(text=t("no_face_head"))
+        elif self.manager.last_rejection == "direction":
+            self.status.configure(text=t(f"hint_{self.step}") + t("then_hold"))
         elif complete:
+            # The cursor stays frozen: the next point starts by itself.
             self.capturing = False
-            self.on_collect(False)
+            self.progress.set(1)
+            last = self.step == len(POINTS) - 1
             self.status.configure(
-                text="Punkt zapisany w pamięci. Wybierz „Dalej” lub „Powtórz punkt”."
+                text=t("point_saved") + (t("computing") if last else t("next_soon"))
             )
+            self._auto_job = self.after(AUTO_NEXT_MS, self._auto_next)
             self._update_buttons()
         else:
             self.status.configure(
-                text=f"Próbki: {len(self.manager.samples)}/{MIN_SAMPLES}. Czekam na stabilną pozycję."
+                text=t("samples_progress", count=len(self.manager.samples), total=MIN_SAMPLES)
             )
 
     def advance(self):
@@ -226,22 +306,23 @@ class CalibrationWindow(ctk.CTkToplevel):
         try:
             parameters = self.manager.calculate()
         except CalibrationError as exc:
+            # Release the cursor so the user can choose which point to repeat.
+            self.on_collect(False)
             self.status.configure(text=str(exc))
+            self._update_buttons()
             return
+        self.on_collect(False)
         self.on_preview(parameters)
         self.stage = "preview"
-        self.heading.configure(text="Kalibracja zakończona — sprawdź ruch kursora")
-        self.instructions.configure(
-            text="Poruszaj głową i sprawdź zasięg kursora. Zapisz wynik albo powtórz kalibrację."
-        )
-        self.status.configure(
-            text="Podgląd nie zmienia zapisanego pliku. Anulowanie przywróci poprzednie ustawienia."
-        )
+        self.heading.configure(text=t("calib_done_heading"))
+        self.instructions.configure(text=t("calib_done_text"))
+        self.status.configure(text=t("calib_done_status"))
         self._update_buttons()
         self._draw_target()
 
     def go_back(self):
         if self.stage == "collecting" and self.step > 0:
+            self._cancel_auto()
             self.capturing = False
             self.on_collect(False)
             self.manager.interrupt_step()
@@ -250,10 +331,14 @@ class CalibrationWindow(ctk.CTkToplevel):
 
     def tracking_unavailable(self, message):
         if self.stage == "collecting":
+            was_running = self.capturing or self._auto_job is not None
+            self._cancel_auto()
             self.capturing = False
             self.on_collect(False)
             self.manager.interrupt_step()
             self.progress.set(0)
+            if was_running:
+                message += t("cursor_released")
             self.status.configure(text=message)
             self._update_buttons()
 
@@ -262,14 +347,12 @@ class CalibrationWindow(ctk.CTkToplevel):
             return
         if self.capturing:
             now = time.monotonic()
-            if now - self._capture_started > 10:
-                self.tracking_unavailable(
-                    "Brak stabilnych pomiarów. Sprawdź kamerę i powtórz punkt."
-                )
+            if now - self._capture_started > CAPTURE_TIMEOUT:
+                self.tracking_unavailable(t("no_stable"))
             elif self._last_sample is not None and now - self._last_sample > 1:
                 self.manager.interrupt_step()
                 self.progress.set(0)
-                self.status.configure(text="Brak nowych klatek. Sprawdź kamerę lub powtórz punkt.")
+                self.status.configure(text=t("no_frames"))
         self._tick_id = self.after(100, self._tick)
 
     def save(self):
@@ -280,9 +363,7 @@ class CalibrationWindow(ctk.CTkToplevel):
         except (OSError, CalibrationError):
             logger.exception("Unable to save calibration")
             self.on_preview(self.manager.active)
-            self.status.configure(
-                text="Nie można zapisać kalibracji. Przywrócono poprzednie ustawienia. Spróbuj ponownie lub anuluj."
-            )
+            self.status.configure(text=t("save_failed"))
             return
         self._finish()
 
@@ -290,9 +371,7 @@ class CalibrationWindow(ctk.CTkToplevel):
         if self.on_reset():
             self._finish()
         else:
-            self.status.configure(
-                text="Nie można usunąć zapisanej kalibracji. Sprawdź uprawnienia."
-            )
+            self.status.configure(text=t("restore_failed"))
 
     def cancel(self):
         if not self._closed:
@@ -301,6 +380,7 @@ class CalibrationWindow(ctk.CTkToplevel):
 
     def _finish(self):
         self._closed = True
+        self._cancel_auto()
         if self._tick_id is not None:
             self.after_cancel(self._tick_id)
             self._tick_id = None

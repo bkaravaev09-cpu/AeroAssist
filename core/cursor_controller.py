@@ -73,6 +73,15 @@ class CursorController:
             self._calibration = parameters
             self._reset_locked()
 
+    def set_screen(self, screen_width, screen_height):
+        """Cover a different screen area; the cursor restarts from its center."""
+        if not all(isinstance(value, int) and value > 0 for value in (screen_width, screen_height)):
+            raise ValueError("Screen dimensions must be positive integers")
+        with self._lock:
+            self.width, self.height = screen_width, screen_height
+            self._position = (float(screen_width // 2), float(screen_height // 2))
+            self._reset_locked()
+
     def reset(self):
         """Discard filter/drift history while retaining the last safe cursor position."""
         with self._lock:

@@ -8,6 +8,7 @@ Sensitivity is tuned only when no five-point calibration is active.
 import customtkinter as ctk
 
 from core.cursor_profile import MIN_STABILITY_SAMPLES, compute_profile
+from core.i18n import t
 
 CENTER_BOX = (0.35, 0.65)
 CENTER_HOLD = 1.0
@@ -22,7 +23,7 @@ class CalibrationWizard(ctk.CTkToplevel):
         super().__init__(master)
         self.calibrated = calibrated
         self.on_begin, self.on_finish, self.on_close = on_begin, on_finish, on_close
-        self.title("Test stabilności kursora")
+        self.title(t("stab_title"))
         self.geometry("560x560")
         self.attributes("-topmost", True)
         self.resizable(False, False)
@@ -31,7 +32,7 @@ class CalibrationWizard(ctk.CTkToplevel):
         self._build_ui()
         self._show_stage()
         if not self.on_begin():
-            self.tracking_unavailable("Nie można uruchomić śledzenia. Spróbuj ponownie.")
+            self.tracking_unavailable(t("stab_start_failed"))
 
     def _reset_state(self):
         self._closed = False
@@ -64,21 +65,21 @@ class CalibrationWizard(ctk.CTkToplevel):
         buttons = ctk.CTkFrame(self, fg_color="transparent")
         buttons.pack(pady=10)
         self.cancel_btn = ctk.CTkButton(
-            buttons, text="Anuluj", command=self.cancel, fg_color="#7b241c"
+            buttons, text=t("btn_cancel"), command=self.cancel, fg_color="#7b241c"
         )
         self.cancel_btn.pack(side="left", padx=5)
         self.next_btn = ctk.CTkButton(
-            buttons, text="Dalej", command=self.next_stage, state="disabled"
+            buttons, text=t("btn_next"), command=self.next_stage, state="disabled"
         )
         self.next_btn.pack(side="left", padx=5)
         self.finish_btn = ctk.CTkButton(
-            buttons, text="Zakończ", command=self.finish, state="disabled"
+            buttons, text=t("btn_finish"), command=self.finish, state="disabled"
         )
         self.finish_btn.pack(side="left", padx=5)
         self.fine_var = ctk.BooleanVar(value=False)
         ctk.CTkCheckBox(
             self,
-            text="Tryb precyzyjny (dla małych przycisków)",
+            text=t("stab_fine_mode"),
             variable=self.fine_var,
             command=lambda: setattr(self, "fine_mode", bool(self.fine_var.get())),
         ).pack(pady=5)
@@ -87,22 +88,18 @@ class CalibrationWizard(ctk.CTkToplevel):
         number = self.stages.index(self.stage) + 1
         total = len(self.stages)
         texts = {
-            "position": (
-                "Ustaw głowę przed kamerą",
-                "Ustaw głowę tak, aby punkt był w zielonej ramce, i przytrzymaj 1 sekundę.",
-            ),
+            "position": (t("stab_position_title"), t("stab_position_text")),
             "amplitude": (
-                "Maksymalna amplituda ruchu",
-                "Poruszaj głową do skrajnych pozycji: lewo, prawo, góra, dół. "
-                f"Pomiar potrwa {AMPLITUDE_SECONDS:.0f} sekund.",
+                t("stab_amplitude_title"),
+                t("stab_amplitude_text", seconds=AMPLITUDE_SECONDS),
             ),
             "stability": (
-                "Test stabilności",
-                f"Trzymaj głowę nieruchomo przez {STABILITY_SECONDS:.0f} sekund. Mierzę drgania.",
+                t("stab_stability_title"),
+                t("stab_stability_text", seconds=STABILITY_SECONDS),
             ),
         }
         title, status = texts[self.stage]
-        self.title_label.configure(text=f"Etap {number}/{total}: {title}")
+        self.title_label.configure(text=t("stab_stage", number=number, total=total, title=title))
         self.status_label.configure(text=status)
         self.progress_label.configure(text="")
         self.next_btn.configure(state="disabled")
@@ -114,7 +111,10 @@ class CalibrationWizard(ctk.CTkToplevel):
             return
         self.stage = self.stages[index + 1]
         self._stage_started = None
-        self.peak = 0.0
+        # Keep the measured peak when leaving the amplitude stage: finish() needs it.
+        # (Resetting it here made every test end with the maximum sensitivity.)
+        if self.stage == "amplitude":
+            self.peak = 0.0
         self.stability_samples = []
         self._show_stage()
 
@@ -141,7 +141,7 @@ class CalibrationWizard(ctk.CTkToplevel):
         position = sample.position
         self._draw(position)
         if position is None:
-            self.status_label.configure(text="Nie wykryto twarzy. Ustaw się przed kamerą.")
+            self.status_label.configure(text=t("stab_no_face"))
             self._good_since = None
             return
         now = sample.captured_at
@@ -157,35 +157,33 @@ class CalibrationWizard(ctk.CTkToplevel):
             )
             remaining = max(0.0, AMPLITUDE_SECONDS - elapsed)
             self.progress_label.configure(
-                text=f"Amplituda: {self.peak:.3f} | Pozostało: {remaining:.1f}s"
+                text=t("stab_amplitude_progress", peak=self.peak, remaining=remaining)
             )
             if remaining <= 0:
-                self.next_btn.configure(state="normal")
-                self.status_label.configure(text="Pomiar amplitudy zakończony. Przejdź dalej.")
+                # The cursor is frozen during the test, so stages advance by themselves.
+                self.next_stage()
         else:
             self.stability_samples.append(tuple(position))
             remaining = max(0.0, STABILITY_SECONDS - elapsed)
             self.progress_label.configure(
-                text=f"Próbki: {len(self.stability_samples)} | Pozostało: {remaining:.1f}s"
+                text=t(
+                    "stab_samples_progress", count=len(self.stability_samples), remaining=remaining
+                )
             )
             if remaining <= 0 and len(self.stability_samples) >= MIN_STABILITY_SAMPLES:
-                self.finish_btn.configure(state="normal")
-                self.status_label.configure(
-                    text="Test stabilności zakończony. Kliknij Zakończ, aby zapisać ustawienia."
-                )
+                self.finish()
 
     def _handle_position(self, position, now):
         if not all(CENTER_BOX[0] <= value <= CENTER_BOX[1] for value in position):
             self._good_since = None
             self.next_btn.configure(state="disabled")
-            self.status_label.configure(text="Ustaw głowę centralnie (punkt w zielonej ramce).")
+            self.status_label.configure(text=t("stab_center_hint"))
             return
         if self._good_since is None:
             self._good_since = now
         elif now - self._good_since >= CENTER_HOLD:
             self.center = tuple(position)
-            self.next_btn.configure(state="normal")
-            self.status_label.configure(text="Pozycja prawidłowa. Możesz przejść dalej.")
+            self.next_stage()
 
     def tracking_unavailable(self, message):
         """Tracking stopped; restart the current stage once it is back."""
@@ -193,7 +191,8 @@ class CalibrationWizard(ctk.CTkToplevel):
             return
         self._good_since = None
         self._stage_started = None
-        self.peak = 0.0
+        if self.stage == "amplitude":
+            self.peak = 0.0
         self.stability_samples = []
         self._draw(None)
         self.status_label.configure(text=message)
@@ -209,7 +208,7 @@ class CalibrationWizard(ctk.CTkToplevel):
         try:
             profile = compute_profile(self.stability_samples, peak=peak, fine_mode=self.fine_mode)
         except ValueError:
-            self.status_label.configure(text="Za mało próbek. Powtórz test stabilności.")
+            self.status_label.configure(text=t("stab_too_few"))
             return
         center = None if self.calibrated else self.center
         self.on_finish(profile, center)

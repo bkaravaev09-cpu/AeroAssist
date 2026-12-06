@@ -1,3 +1,4 @@
+import argparse
 import logging
 import queue
 import threading
@@ -8,23 +9,48 @@ from dataclasses import replace
 import customtkinter as ctk
 import cv2
 
+from core.app_settings import SettingsStore
 from core.calibration import CalibrationManager, HeadSample
 from core.calibration_wizard import CalibrationWizard
+from core.camera import open_camera
 from core.cursor_controller import DEFAULT_CURSOR_SETTINGS
 from core.cursor_profile import CursorProfileStore
+from core.hotkey import GlobalHotkey
+from core.i18n import (
+    DEFAULT_LANGUAGE,
+    LANGUAGES,
+    detect_system_language,
+    get_language,
+    language_code,
+    language_name,
+    set_language,
+    t,
+)
+from core.logging_setup import setup_logging
+from core.monitors import resolve_monitor
 from core.on_screen_keyboard import OnScreenKeyboard
+from core.single_instance import SingleInstance, show_already_running_message
+from core.tray import TrayIcon
 from core.vision_tracker import VisionTracker
 from core.voice_assistant import PolishVoiceAssistant
 from ui.calibration_window import CalibrationWindow
 from ui.camera_preview import CameraPreview, LatestFrameBuffer, PreviewFrame
+from ui.dwell_overlay import DwellOverlay
+from ui.eye_calibration_window import EyeCalibrationWindow
+from ui.icon import apply_icon
+from ui.settings_window import SettingsWindow
+from ui.setup_wizard import SetupWizard
 
 logger = logging.getLogger(__name__)
 
 
 class AeroAssistApp(ctk.CTk):
-    def __init__(self):
+    def __init__(self, start_minimized=False):
         super().__init__()
-        self.title("AeroAssist - Sterowanie komputerem")
+        self.settings_store = SettingsStore()
+        self.app_settings = self.settings_store.load()
+        set_language(self.app_settings.language or DEFAULT_LANGUAGE)
+        self.title(t("app_title"))
         available_height = int(self.winfo_screenheight() / self._get_window_scaling()) - 80
         self.geometry(f"580x{max(480, min(780, available_height))}")
         self.minsize(360, 480)
@@ -34,11 +60,17 @@ class AeroAssistApp(ctk.CTk):
         self.keyboard_window = None
         self.tracker = VisionTracker()
         self.assistant = PolishVoiceAssistant()
+        self.assistant.set_language(get_language())
         self.assistant.set_keyboard_callback(self._keyboard_action_from_voice)
         self.calibration_manager = CalibrationManager()
         self.tracker.apply_calibration(self.calibration_manager.load())
         self.calibration_window = None
         self.stability_window = None
+        self.eye_window = None
+        self.settings_window = None
+        self.setup_window = None
+        self.detected_cameras = []
+        self._ui_commands = queue.Queue()
         self.cursor_profile_store = CursorProfileStore()
         self._apply_cursor_profile(self.cursor_profile_store.load())
         self._calibration_open = threading.Event()
@@ -57,14 +89,203 @@ class AeroAssistApp(ctk.CTk):
         self._closing = False
         self._closed = False
         self._assistant_lock = threading.Lock()
-        self.protocol("WM_DELETE_WINDOW", self.close)
+        self._content = None
+        # Texts that change at runtime are kept as keys, so a language switch can
+        # redraw them: (translation key, format values, literal text, color).
+        self._status_spec = ("status_stopped", {}, None, "gray")
+        self._calib_label_key = "calib_active" if self.calibration_manager.active else "calib_none"
+        self.protocol("WM_DELETE_WINDOW", self._on_window_close)
+        apply_icon(self)
 
         self._build_ui()
+        self._apply_runtime_settings()
+        self.dwell_overlay = DwellOverlay(self)
+        self.hotkey = GlobalHotkey(lambda: self._ui_commands.put("hotkey"))
+        self.hotkey.start()
+        self.tray = TrayIcon(self._ui_commands.put, lambda: self._tracking_state != "stopped")
+        self.tray.start()
+        if start_minimized and self.tray.active:
+            self.withdraw()
         self.after(50, self._poll_worker_events)
+        if not self.app_settings.first_run_done:
+            self.after(600, self.open_setup_wizard)
+
+    # --- application settings --------------------------------------------
+    def _apply_runtime_settings(self):
+        """Push saved settings into the tracker (also used after every change)."""
+        cfg = self.app_settings
+        try:
+            monitor = resolve_monitor(cfg.monitor)
+            self.tracker.set_monitor(monitor.rect)
+            self.cursor_monitor = monitor
+        except Exception:
+            logger.exception("Unable to apply the monitor setting")
+        self.tracker.set_blink_threshold(cfg.blink_threshold)
+        self.tracker.configure_gestures(
+            enabled=cfg.eye_gestures,
+            double_click_hold=cfg.double_click_hold,
+            assistant_hold=cfg.assistant_hold,
+            scroll_speed=cfg.scroll_speed,
+        )
+        self.tracker.configure_dwell(
+            enabled=cfg.dwell_enabled, seconds=cfg.dwell_seconds, radius=cfg.dwell_radius
+        )
+
+    def update_settings(self, **changes):
+        try:
+            self.app_settings = replace(self.app_settings, **changes)
+        except (TypeError, ValueError):
+            logger.warning("Rejected settings %s", changes, exc_info=True)
+            return
+        self._save_settings()
+        self._apply_runtime_settings()
+        if "monitor" in changes and self._keyboard_is_open():
+            self.keyboard_window.destroy()
+            self.keyboard_window = None
+
+    def tracking_active(self):
+        return self._tracking_state != "stopped"
+
+    def hotkey_registered(self):
+        return bool(getattr(self, "hotkey", None) and self.hotkey.registered)
+
+    def open_settings(self):
+        if self.settings_window is not None:
+            self.settings_window.lift()
+            return
+        self.settings_window = SettingsWindow(self, self, self._settings_closed)
+
+    def _settings_closed(self):
+        self.settings_window = None
+
+    def open_setup_wizard(self, page=0):
+        if self.setup_window is not None:
+            self.setup_window.lift()
+            return
+        self.setup_window = SetupWizard(self, self, self._setup_closed, page=page)
+
+    def _setup_closed(self):
+        self.setup_window = None
+        if not self.app_settings.first_run_done:
+            self.update_settings(first_run_done=True)
+
+    # --- eye calibration -----------------------------------------------------
+    def open_eye_calibration(self):
+        if self._closing or self._lift_open_calibration_window():
+            return
+        self._calibration_open.set()
+        self._calibration_samples.clear()
+        self.eye_window = EyeCalibrationWindow(
+            self,
+            on_begin=self._begin_stability_test,
+            on_collect=self.tracker.set_calibration_collecting,
+            on_save=self._save_eye_threshold,
+            on_close=self._end_eye_calibration,
+        )
+
+    def _save_eye_threshold(self, threshold):
+        self.update_settings(blink_threshold=round(float(threshold), 4))
+        if self.settings_window is not None:
+            self.settings_window.refresh_threshold()
+
+    def _end_eye_calibration(self):
+        self.eye_window = None
+        self._calibration_open.clear()
+        self._calibration_samples.clear()
+        self.tracker.set_calibration_collecting(False)
+        self._refresh_helper_windows()
+
+    def _refresh_helper_windows(self):
+        if self.setup_window is not None:
+            self.setup_window.refresh()
+        if self.settings_window is not None:
+            self.settings_window.refresh_threshold()
+
+    # --- tray, hotkey and window visibility ----------------------------------
+    def show_window(self):
+        self.deiconify()
+        self.lift()
+        try:
+            self.focus_force()
+        except Exception:
+            pass
+
+    def _on_window_close(self):
+        if self.app_settings.close_to_tray and self.tray.active and not self._closing:
+            self.withdraw()
+        else:
+            self.close()
+
+    def _handle_ui_command(self, command):
+        if command == "show":
+            self.show_window()
+        elif command in ("toggle", "hotkey"):
+            self.toggle_system()
+            if command == "hotkey":
+                try:
+                    winsound.Beep(900 if self._tracking_state == "starting" else 500, 150)
+                except Exception:
+                    logger.debug("Hotkey sound unavailable", exc_info=True)
+        elif command == "voice":
+            self._start_assistant()
+        elif command == "keyboard":
+            self.open_keyboard_ui()
+        elif command == "exit":
+            self.close()
+
+    def _poll_ui_commands(self):
+        for _ in range(20):
+            try:
+                self._handle_ui_command(self._ui_commands.get_nowait())
+            except queue.Empty:
+                break
+            except Exception:
+                logger.exception("UI command failed")
+        self.dwell_overlay.update(self.tracker.get_dwell_ring() if not self._closing else None)
+
+    # --- runtime texts -------------------------------------------------
+    def _set_status(self, key=None, color="gray", *, text=None, **values):
+        self._status_spec = (key, values, text, color)
+        self._render_status()
+
+    def _render_status(self):
+        key, values, text, color = self._status_spec
+        self.label_status.configure(text=t(key, **values) if key else text, text_color=color)
+
+    def _set_calibration_label(self, key):
+        self._calib_label_key = key
+        self.label_calibration.configure(text=t(key))
+
+    def _restore_ui_state(self):
+        """Redraw state-dependent widgets after (re)building the interface."""
+        state = self._tracking_state
+        if state == "stopping":
+            self.btn_toggle.configure(text=t("stopping_button"), state="disabled")
+        elif state in ("starting", "running"):
+            self.btn_toggle.configure(text=t("stop_tracking"))
+            if state == "running":
+                self.btn_toggle.configure(fg_color="#C0392B", hover_color="#962D22")
+        if state == "starting":
+            self.preview.reset(t("camera_starting"))
+        elif state not in ("running", "stopping"):
+            self.preview.reset(self._tracking_error or t("camera_inactive"))
+        self._render_status()
+        self.label_calibration.configure(text=t(self._calib_label_key))
 
     def _build_ui(self):
         content = ctk.CTkScrollableFrame(self)
         content.pack(fill="both", expand=True)
+        self._content = content
+
+        language_bar = ctk.CTkFrame(content, fg_color="transparent")
+        language_bar.pack(fill="x", padx=12, pady=(8, 0))
+        ctk.CTkLabel(language_bar, text=t("language_label")).pack(side="left")
+        self.language_menu = ctk.CTkOptionMenu(
+            language_bar, values=list(LANGUAGES.values()), command=self.change_language, width=150
+        )
+        self.language_menu.set(language_name(get_language()))
+        self.language_menu.pack(side="right")
+
         self.label_title = ctk.CTkLabel(
             content, text="AeroAssist System", font=("Arial", 22, "bold")
         )
@@ -74,7 +295,7 @@ class AeroAssistApp(ctk.CTk):
 
         self.btn_toggle = ctk.CTkButton(
             content,
-            text="Uruchom sterowanie",
+            text=t("start_tracking"),
             command=self.toggle_system,
             height=45,
             font=("Arial", 14, "bold"),
@@ -83,7 +304,7 @@ class AeroAssistApp(ctk.CTk):
 
         self.btn_keyboard = ctk.CTkButton(
             content,
-            text="Klawiatura ekranowa",
+            text=t("keyboard_button"),
             command=self.toggle_keyboard_ui,
             height=38,
             fg_color="#2e4053",
@@ -91,17 +312,20 @@ class AeroAssistApp(ctk.CTk):
             font=("Arial", 13, "bold"),
         )
         self.btn_keyboard.pack(pady=5, padx=40, fill="x")
+        ctk.CTkButton(
+            content, text=t("settings_button"), command=self.open_settings, height=34
+        ).pack(pady=5, padx=40, fill="x")
 
         self.label_status = ctk.CTkLabel(
             content,
-            text="Status: Zatrzymany",
+            text=t("status_stopped"),
             text_color="gray",
             font=("Arial", 13),
             wraplength=300,
         )
         self.label_status.pack(pady=5)
 
-        self.label_sens = ctk.CTkLabel(content, text="Czułość kursora")
+        self.label_sens = ctk.CTkLabel(content, text=t("sensitivity"))
         self.label_sens.pack(pady=(15, 0))
 
         self.slider_sens = ctk.CTkSlider(
@@ -111,67 +335,131 @@ class AeroAssistApp(ctk.CTk):
         self.slider_sens.set(settings.sensitivity)
         self.slider_sens.pack(pady=8, padx=40, fill="x")
 
-        ctk.CTkLabel(content, text="Wygładzanie ruchu (więcej = płynniej)").pack(pady=(8, 0))
+        ctk.CTkLabel(content, text=t("smoothing")).pack(pady=(8, 0))
         self.slider_smoothing = ctk.CTkSlider(
             content, from_=0.0, to=0.95, command=self.change_smoothing
         )
         self.slider_smoothing.set(settings.smoothing)
         self.slider_smoothing.pack(pady=8, padx=40, fill="x")
-        ctk.CTkLabel(content, text="Strefa martwa (0–10 pikseli)").pack(pady=(8, 0))
+        ctk.CTkLabel(content, text=t("dead_zone")).pack(pady=(8, 0))
         self.slider_dead_zone = ctk.CTkSlider(
             content, from_=0.0, to=10.0, command=self.change_dead_zone
         )
         self.slider_dead_zone.set(settings.dead_zone)
         self.slider_dead_zone.pack(pady=8, padx=40, fill="x")
-        ctk.CTkButton(
-            content, text="Przywróć ustawienia domyślne", command=self.reset_cursor_settings
-        ).pack(pady=8, padx=40, fill="x")
-
-        self.info_box = ctk.CTkTextbox(content, height=140, wrap="word")
-        self.info_box.pack(pady=15, padx=30, fill="x")
-        self.info_box.insert(
-            "0.0",
-            "Instrukcja obsługi:\n"
-            "• Ruch głowy — płynne przesuwanie kursora\n"
-            "• Pochylenie głowy — autoprzesuwanie do krawędzi\n"
-            "• Mrugnięcie lewym okiem — lewy klik\n"
-            "• Zamknięcie oczu (> 1.5s) — asystent głosowy\n"
-            "• 4 szybkie mrugnięcia — zatrzymanie / pauza śledzenia",
+        ctk.CTkButton(content, text=t("reset_cursor"), command=self.reset_cursor_settings).pack(
+            pady=8, padx=40, fill="x"
         )
+
+        self.info_box = ctk.CTkTextbox(content, height=360, wrap="word")
+        self.info_box.pack(pady=15, padx=30, fill="x")
+        # Keep the voice section in sync with the phrases in core/voice_assistant.py.
+        self.info_box.insert("0.0", t("help_text"))
         self.info_box.configure(state="disabled")
 
-        ctk.CTkLabel(content, text="Kalibracja kursora", font=("Arial", 16, "bold")).pack(
-            pady=(12, 4)
-        )
-        self.label_calibration = ctk.CTkLabel(
-            content,
-            text=("Kalibracja aktywna" if self.calibration_manager.active else "Nie skalibrowano"),
-        )
+        ctk.CTkLabel(content, text=t("calib_title"), font=("Arial", 16, "bold")).pack(pady=(12, 4))
+        self.label_calibration = ctk.CTkLabel(content, text=t(self._calib_label_key))
         self.label_calibration.pack(pady=4)
-        ctk.CTkButton(content, text="Rozpocznij kalibrację", command=self.open_calibration).pack(
-            pady=4
-        )
-        ctk.CTkButton(content, text="Powtórz kalibrację", command=self.open_calibration).pack(
-            pady=4
-        )
+        ctk.CTkButton(content, text=t("calib_start"), command=self.open_calibration).pack(pady=4)
+        ctk.CTkButton(content, text=t("calib_repeat"), command=self.open_calibration).pack(pady=4)
         ctk.CTkButton(
             content,
-            text="Test stabilności (wygładzanie)",
+            text=t("stability_button"),
             command=self.open_stability_test,
             fg_color="#27ae60",
             hover_color="#2ecc71",
         ).pack(pady=4)
         ctk.CTkButton(
-            content, text="Przywróć domyślne", command=self.restore_default_calibration
+            content, text=t("restore_default"), command=self.restore_default_calibration
         ).pack(pady=(4, 16))
+        self._restore_ui_state()
+
+    # --- interface language ---------------------------------------------
+    def change_language(self, display_name):
+        code = language_code(display_name)
+        if code is None or code == get_language():
+            return
+        # Rebuilding destroys the menu that is running this callback: defer it.
+        self.after(0, lambda: self._apply_language(code))
+
+    def _apply_language(self, code):
+        if self._closing or code == get_language():
+            return
+        # Open wizards hold already translated texts; close them before switching.
+        for window in (self.calibration_window, self.stability_window, self.eye_window):
+            if window is not None:
+                window.cancel()
+        wizard_page = None
+        if self.setup_window is not None:
+            wizard_page = self.setup_window.page
+            self.setup_window.finish()
+        set_language(code)
+        self.assistant.set_language(code)
+        self.app_settings = replace(self.app_settings, language=code)
+        self._save_settings()
+        self.title(t("app_title"))
+        self._retranslate_tray()
+        if self._content is not None:
+            self._content.destroy()
+        self._build_ui()
+        if self._keyboard_is_open():
+            self.keyboard_window.set_layout(code.upper())
+            self.keyboard_window.retranslate()
+        if self.settings_window is not None:
+            self.settings_window.rebuild()
+        if wizard_page is not None:
+            self.open_setup_wizard(page=wizard_page)
+
+    def _retranslate_tray(self):
+        icon = getattr(self.tray, "_icon", None)
+        if icon is not None:
+            try:
+                icon.update_menu()
+            except Exception:
+                logger.debug("Tray menu refresh failed", exc_info=True)
+
+    def _save_settings(self):
+        try:
+            self.settings_store.save(self.app_settings)
+        except OSError:
+            logger.exception("Unable to save application settings")
+
+    # --- on-screen keyboard ---------------------------------------------
+    def _keyboard_is_open(self):
+        try:
+            return self.keyboard_window is not None and bool(self.keyboard_window.winfo_exists())
+        except Exception:
+            return False
+
+    def _create_keyboard(self):
+        self.keyboard_window = OnScreenKeyboard(
+            self,
+            layout=get_language().upper(),
+            position=self.app_settings.keyboard_position,
+            on_moved=self._keyboard_moved,
+        )
+
+    def _keyboard_moved(self, x, y):
+        """Remember where the user put the keyboard for the next start."""
+        try:
+            self.app_settings = replace(self.app_settings, keyboard_x=int(x), keyboard_y=int(y))
+        except ValueError:
+            return
+        self._save_settings()
+
+    def open_keyboard_ui(self):
+        """Open the keyboard, or just bring it to front if it is already open."""
+        if self._keyboard_is_open():
+            try:
+                self.keyboard_window.lift()
+            except Exception:
+                pass
+        else:
+            self._create_keyboard()
 
     def toggle_keyboard_ui(self):
-        if (
-            self.keyboard_window is None
-            or not hasattr(self.keyboard_window, "winfo_exists")
-            or not self.keyboard_window.winfo_exists()
-        ):
-            self.keyboard_window = OnScreenKeyboard(self)
+        if not self._keyboard_is_open():
+            self._create_keyboard()
         else:
             try:
                 self.keyboard_window.destroy()
@@ -180,7 +468,7 @@ class AeroAssistApp(ctk.CTk):
             self.keyboard_window = None
 
     def _lift_open_calibration_window(self):
-        for window in (self.calibration_window, self.stability_window):
+        for window in (self.calibration_window, self.stability_window, self.eye_window):
             if window is not None:
                 window.lift()
                 return True
@@ -205,7 +493,8 @@ class AeroAssistApp(ctk.CTk):
         if self._closing or self._tracking_state == "stopping":
             return False
         self.tracker.apply_calibration(self.calibration_manager.active)
-        self.tracker.set_calibration_collecting(False)
+        # Freezing is owned by the wizard (on_collect); unfreezing here would let
+        # the cursor jump between hands-free points.
         self._calibration_samples.clear()
         if self._tracking_state == "stopped":
             self.toggle_system()
@@ -214,9 +503,7 @@ class AeroAssistApp(ctk.CTk):
     def _preview_calibration(self, parameters):
         self.tracker.apply_calibration(parameters)
         self.tracker.set_calibration_collecting(False)
-        self.label_calibration.configure(
-            text=("Kalibracja aktywna — podgląd" if parameters else "Nie skalibrowano")
-        )
+        self._set_calibration_label("calib_preview" if parameters else "calib_none")
 
     def _end_calibration(self):
         self.calibration_manager.begin()
@@ -225,8 +512,8 @@ class AeroAssistApp(ctk.CTk):
         self.tracker.set_calibration_collecting(False)
         self.tracker.apply_calibration(self.calibration_manager.active)
         self.calibration_window = None
-        self.label_calibration.configure(
-            text=("Kalibracja aktywna" if self.calibration_manager.active else "Nie skalibrowano")
+        self._set_calibration_label(
+            "calib_active" if self.calibration_manager.active else "calib_none"
         )
 
     def _cancel_calibration(self):
@@ -236,14 +523,14 @@ class AeroAssistApp(ctk.CTk):
         self.calibration_manager.save(parameters)
         self._drop_profile_sensitivity()
         self._end_calibration()
-        self.label_calibration.configure(text="Kalibracja zakończona — aktywna")
+        self._set_calibration_label("calib_saved")
 
     def _restore_calibration(self):
         try:
             self.calibration_manager.restore_defaults()
         except OSError:
             logger.exception("Unable to remove saved calibration")
-            self.label_calibration.configure(text="Nie można przywrócić domyślnej kalibracji.")
+            self._set_calibration_label("calib_restore_failed")
             return False
         self._end_calibration()
         return True
@@ -318,15 +605,16 @@ class AeroAssistApp(ctk.CTk):
             self.cursor_profile_store.save(profile)
         except OSError:
             logger.exception("Unable to save cursor profile")
-            saved = " (nie zapisano na dysku)"
+            saved = t("not_saved")
         self._sync_cursor_sliders()
         settings = self.tracker.cursor_controller.settings
-        self.label_status.configure(
-            text=(
-                f"Test zakończony{saved}. Czułość: {settings.sensitivity:.2f}, "
-                f"wygładzanie: {settings.smoothing:.2f}, strefa martwa: {settings.dead_zone:.1f}px"
-            ),
-            text_color="green",
+        self._set_status(
+            "stability_done",
+            "green",
+            saved=saved,
+            sensitivity=settings.sensitivity,
+            smoothing=settings.smoothing,
+            dead_zone=settings.dead_zone,
         )
 
     def _end_stability_test(self):
@@ -372,9 +660,7 @@ class AeroAssistApp(ctk.CTk):
         except Exception:
             self._assistant_lock.release()
             logger.exception("Unable to start voice assistant worker")
-            self.label_status.configure(
-                text="Nie można uruchomić asystenta głosowego.", text_color="orange"
-            )
+            self._set_status("voice_start_failed", "orange")
 
     def _run_assistant(self):
         try:
@@ -400,26 +686,26 @@ class AeroAssistApp(ctk.CTk):
 
     def _set_stopped_state(self):
         self._preview_frames.clear()
-        self.preview.reset(self._tracking_error or "Kamera nieaktywna")
+        self.preview.reset(self._tracking_error or t("camera_inactive"))
         self._tracking_state = "stopped"
         self.btn_toggle.configure(
-            text="Uruchom sterowanie",
+            text=t("start_tracking"),
             state="normal",
             fg_color=["#3a7ebf", "#1f538d"],
             hover_color=["#325882", "#14375e"],
         )
-        self.label_status.configure(
-            text=self._tracking_error or "Status: Zatrzymany (Pauza)",
-            text_color="orange",
-        )
+        if self._tracking_error:
+            self._set_status(text=self._tracking_error, color="orange")
+        else:
+            self._set_status("status_paused", "orange")
 
     def _request_stop(self):
         self._stop_event.set()
         self._preview_frames.clear()
         self.preview.reset()
         self._tracking_state = "stopping"
-        self.btn_toggle.configure(text="Zatrzymywanie…", state="disabled")
-        self.label_status.configure(text="Status: Zatrzymywanie kamery…", text_color="orange")
+        self.btn_toggle.configure(text=t("stopping_button"), state="disabled")
+        self._set_status("status_stopping", "orange")
 
     def toggle_system(self):
         # This method and all lifecycle state transitions run on the GUI thread.
@@ -432,13 +718,13 @@ class AeroAssistApp(ctk.CTk):
             return
         self._session_id += 1
         self._preview_frames.clear()
-        self.preview.reset("Uruchamianie kamery…")
+        self.preview.reset(t("camera_starting"))
         self._stop_event = threading.Event()
         self._tracking_error = None
         self._worker_finished = False
         self._tracking_state = "starting"
-        self.btn_toggle.configure(text="Zatrzymaj sterowanie", state="normal")
-        self.label_status.configure(text="Status: Uruchamianie kamery…", text_color="orange")
+        self.btn_toggle.configure(text=t("stop_tracking"), state="normal")
+        self._set_status("status_starting", "orange")
         try:
             self.camera_thread = threading.Thread(
                 target=self._worker_loop, args=(self._session_id, self._stop_event), daemon=True
@@ -448,7 +734,7 @@ class AeroAssistApp(ctk.CTk):
             logger.exception("Unable to start camera worker")
             self.camera_thread = None
             self._stop_event.set()
-            self._tracking_error = "Nie można uruchomić wątku kamery. Spróbuj ponownie."
+            self._tracking_error = t("thread_failed")
             self._set_stopped_state()
 
     @staticmethod
@@ -458,31 +744,13 @@ class AeroAssistApp(ctk.CTk):
         except Exception:
             logger.exception("Camera release failed")
 
-    def _open_camera(self, stop_event):
-        for backend in (cv2.CAP_DSHOW, None):
-            if stop_event.is_set():
-                return None
-            cap = None
-            try:
-                cap = cv2.VideoCapture(0, backend) if backend is not None else cv2.VideoCapture(0)
-                if cap.isOpened():
-                    return cap
-                logger.warning("Camera did not open with backend %s", backend)
-            except Exception:
-                logger.exception("Camera initialization failed with backend %s", backend)
-            if cap is not None:
-                self._release_camera(cap)
-        if not stop_event.is_set():
-            raise RuntimeError("Camera unavailable with DirectShow and default backend")
-        return None
-
     def _worker_loop(self, session_id, stop_event):
         # Only this worker opens, reads, processes, and releases its capture.
         cap = None
-        error_message = "Nie można otworzyć kamery. Sprawdź połączenie i uprawnienia."
+        error_message = t("camera_open_failed")
         try:
             self.tracker.reset_cursor()
-            cap = self._open_camera(stop_event)
+            cap = open_camera(self.app_settings.camera_index, stop_event)
             if cap is None or stop_event.is_set():
                 return
             self._worker_events.put((session_id, "started", None))
@@ -492,7 +760,7 @@ class AeroAssistApp(ctk.CTk):
             frame_count = 0
             fps = 0.0
             while not stop_event.is_set():
-                error_message = "Utracono połączenie z kamerą. Sprawdź kamerę i uruchom ponownie."
+                error_message = t("camera_lost")
                 ret, frame = cap.read()
                 if stop_event.is_set():
                     break
@@ -503,7 +771,7 @@ class AeroAssistApp(ctk.CTk):
                     stop_event.wait(0.05)
                     continue
                 failures = 0
-                error_message = "Błąd przetwarzania obrazu. Uruchom sterowanie ponownie."
+                error_message = t("processing_error")
                 frame = cv2.flip(frame, 1)
                 self.tracker.process_frame(
                     frame,
@@ -514,7 +782,12 @@ class AeroAssistApp(ctk.CTk):
                 now = time.monotonic()
                 if self._calibration_open.is_set():
                     self._calibration_samples.publish(
-                        HeadSample(session_id, self.tracker.get_head_position(), now)
+                        HeadSample(
+                            session_id,
+                            self.tracker.get_head_position(),
+                            now,
+                            self.tracker.get_ear(),
+                        )
                     )
                 elapsed = now - fps_started
                 if elapsed >= 0.5:
@@ -553,7 +826,9 @@ class AeroAssistApp(ctk.CTk):
         """Safe callback from voice thread to execute keyboard actions on GUI thread."""
 
         def run_action():
-            if action == "toggle":
+            if action == "open":
+                self.open_keyboard_ui()
+            elif action == "toggle":
                 self.toggle_keyboard_ui()
             elif action == "close":
                 if hasattr(self, "keyboard_window") and self.keyboard_window is not None:
@@ -590,20 +865,18 @@ class AeroAssistApp(ctk.CTk):
             if kind == "started" and not self._stop_event.is_set():
                 self._tracking_state = "running"
                 self.btn_toggle.configure(fg_color="#C0392B", hover_color="#962D22")
-                self.label_status.configure(
-                    text="Status: Aktywny (Śledzenie twarzy)", text_color="#2ECC71"
-                )
+                self._set_status("status_active", "#2ECC71")
             elif kind == "paused":
                 self._request_stop()
             elif kind == "error":
                 self._tracking_error = message
                 self._preview_frames.clear()
                 self.preview.reset(message)
-                self.label_status.configure(text=message, text_color="orange")
+                self._set_status(text=message, color="orange")
             elif kind == "assistant" and not self._stop_event.is_set():
                 self._start_assistant()
             elif kind == "voice_error":
-                self.label_status.configure(text="Błąd asystenta głosowego.", text_color="orange")
+                self._set_status("voice_error", "orange")
         # The completion event can arrive just before Thread.run returns.
         # Retain the worker reference until both conditions are true.
         if (
@@ -617,13 +890,13 @@ class AeroAssistApp(ctk.CTk):
                 self._set_stopped_state()
         if self._closing:
             self._finish_close()
-        active_window = self.calibration_window or self.stability_window
+        active_window = self.calibration_window or self.stability_window or self.eye_window
+        if not self._closing:
+            self._poll_ui_commands()
         if active_window is not None and not self._closing:
             sample = self._calibration_samples.take()
             if self._stop_event.is_set():
-                active_window.tracking_unavailable(
-                    self._tracking_error or "Śledzenie wstrzymane. Powtórz punkt, aby wznowić."
-                )
+                active_window.tracking_unavailable(self._tracking_error or t("tracking_paused"))
             elif (
                 sample is not None
                 and sample.session_id == self._session_id
@@ -642,7 +915,7 @@ class AeroAssistApp(ctk.CTk):
                     self.preview.show_frame(packet)
                 except Exception:
                     logger.exception("Unable to display preview frame")
-                    self.preview.reset("Nie można wyświetlić podglądu kamery")
+                    self.preview.reset(t("preview_failed"))
             self.preview.expire()
         if not self._closed:
             self.after(50, self._poll_worker_events)
@@ -654,6 +927,11 @@ class AeroAssistApp(ctk.CTk):
             self.calibration_window.cancel()
         if self.stability_window is not None:
             self.stability_window.cancel()
+        if self.eye_window is not None:
+            self.eye_window.cancel()
+        for window in (self.settings_window, self.setup_window):
+            if window is not None:
+                (getattr(window, "close", None) or window.finish)()
         self._closing = True
         if (
             hasattr(self, "keyboard_window")
@@ -685,6 +963,9 @@ class AeroAssistApp(ctk.CTk):
         if any(worker is not None and worker.is_alive() for worker in workers):
             return
         self._closed = True
+        self.hotkey.stop()
+        self.tray.stop()
+        self.dwell_overlay.destroy()
         self._preview_frames.clear()
         self.preview.reset()
         try:
@@ -695,6 +976,37 @@ class AeroAssistApp(ctk.CTk):
             self.destroy()
 
 
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(prog="AeroAssist")
+    parser.add_argument("--minimized", action="store_true", help="start in the tray")
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    setup_logging()
+    instance = SingleInstance()
+    if not instance.acquire():
+        # Settings may not exist yet; the message follows the system language.
+        set_language(SettingsStore().load().language or detect_system_language())
+        show_already_running_message(t("already_running"))
+        return 1
+    try:
+        # First run: start in the Windows display language (Polish if unsupported).
+        store = SettingsStore()
+        settings = store.load()
+        if settings.language is None:
+            try:
+                store.save(replace(settings, language=detect_system_language()))
+            except OSError:
+                logger.exception("Unable to store the initial language")
+        logger.info("Starting AeroAssist")
+        app = AeroAssistApp(start_minimized=args.minimized)
+        app.mainloop()
+    finally:
+        instance.release()
+    return 0
+
+
 if __name__ == "__main__":
-    app = AeroAssistApp()
-    app.mainloop()
+    raise SystemExit(main())
