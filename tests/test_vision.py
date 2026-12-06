@@ -194,3 +194,59 @@ def test_head_sample_clears_on_missing_face(tracker):
     tracker.face_mesh.process.return_value.multi_face_landmarks = None
     tracker.process_frame(object())
     assert tracker.get_head_position() is None
+
+
+def head_frame(tracker, now, left, right, nose_y, assistant=None):
+    points = [SimpleNamespace(x=0.5, y=0.55) for _ in range(468)]
+    points[4] = SimpleNamespace(x=0.5, y=nose_y)
+    tracker.face_mesh.process.return_value = SimpleNamespace(
+        multi_face_landmarks=[SimpleNamespace(landmark=points)]
+    )
+    frame(tracker, now, left, right, assistant=assistant)
+
+
+@pytest.mark.parametrize("nose_y,sign", [(0.50, 1), (0.60, -1)])
+def test_right_eye_hold_with_head_tilt_scrolls_continuously(tracker, nose_y, sign):
+    tracker.center_y = 0.55
+    with (
+        patch.object(vision, "win32_scroll") as scroll,
+        patch.object(vision, "win32_move") as move,
+        patch.object(vision, "win32_right_click") as right_click,
+    ):
+        for step in range(10):
+            head_frame(tracker, 10 + step * 0.2, 0.3, 0.05, nose_y)
+        head_frame(tracker, 12.5, 0.3, 0.3, 0.55)
+    # Head raised -> wheel up (positive), lowered -> wheel down; repeats while held.
+    assert scroll.call_count == 10
+    assert all(call.args[0] == sign * vision.WHEEL_DELTA for call in scroll.call_args_list)
+    # The cursor stays over the page while scrolling; no right click on release.
+    assert move.call_count <= 1
+    right_click.assert_not_called()
+
+
+def test_small_head_offset_with_right_eye_does_not_scroll(tracker):
+    tracker.center_y = 0.55
+    with patch.object(vision, "win32_scroll") as scroll:
+        for step in range(5):
+            head_frame(tracker, 10 + step * 0.2, 0.3, 0.05, 0.57)
+    scroll.assert_not_called()
+
+
+def test_scroll_threshold_follows_five_point_calibration(tracker):
+    from core.calibration import CalibrationParameters
+
+    tracker.apply_calibration(CalibrationParameters(0.5, 0.5, 0.4, 0.6, 0.45, 0.55))
+    # Calibrated up range is only 0.05, so a 0.03 lift is already a scroll.
+    assert tracker.scroll_direction(0.47) == 1
+    assert tracker.scroll_direction(0.53) == -1
+    assert tracker.scroll_direction(0.505) == 0
+
+
+def test_squinting_left_eye_during_right_wink_is_not_both_eyes_closed(tracker):
+    # Left eye squints below the blink threshold (0.15) but is still far more open.
+    assistant = MagicMock()
+    with patch.object(vision, "win32_scroll") as scroll:
+        for step in range(12):
+            head_frame(tracker, 10 + step * 0.2, 0.13, 0.04, 0.60, assistant=assistant)
+    assistant.assert_not_called()
+    assert scroll.called

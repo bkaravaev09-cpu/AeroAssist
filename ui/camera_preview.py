@@ -9,6 +9,8 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageOps
 
+from core.i18n import t
+
 
 @dataclass(frozen=True)
 class PreviewFrame:
@@ -125,11 +127,11 @@ class CameraPreview(ctk.CTkFrame):
         self._placeholder_image = ctk.CTkImage(light_image=blank, dark_image=blank, size=(1, 1))
         self._last_frame_at = None
         self.show_landmarks = ctk.BooleanVar(value=True)
-        self.video = ctk.CTkLabel(self, text="Kamera nieaktywna", width=1, height=height)
+        self.video = ctk.CTkLabel(self, text=t("camera_inactive"), width=1, height=height)
         self.video.pack(padx=8, pady=8, fill="x")
         self.indicators = ctk.CTkLabel(self, text="", justify="left", anchor="w", wraplength=440)
         self.indicators.pack(fill="x", padx=12, pady=(0, 8))
-        ctk.CTkCheckBox(self, text="Pokaż punkty twarzy", variable=self.show_landmarks).pack(
+        ctk.CTkCheckBox(self, text=t("show_landmarks"), variable=self.show_landmarks).pack(
             anchor="w", padx=12, pady=(0, 12)
         )
         self.reset()
@@ -143,14 +145,17 @@ class CameraPreview(ctk.CTkFrame):
 
     def _set_indicators(self, camera, face, tracking, fps):
         self.indicators.configure(
-            text=(
-                f"Kamera: {'Aktywna' if camera else 'Nieaktywna'}  ·  "
-                f"{'Wykryto twarz' if face else 'Nie wykryto twarzy'}\n"
-                f"Śledzenie: {'Aktywne' if tracking else 'Wstrzymane'}  ·  FPS: {fps:.1f}"
+            text=t(
+                "preview_indicators",
+                camera=t("camera_on" if camera else "camera_off"),
+                face=t("face_found" if face else "face_missing"),
+                tracking=t("tracking_on" if tracking else "tracking_off"),
+                fps=fps,
             )
         )
 
-    def reset(self, message="Kamera nieaktywna"):
+    def reset(self, message=None):
+        message = t("camera_inactive") if message is None else message
         # CTkLabel 5.2 leaves its Tk image attached when configured with None.
         # A persistent blank image releases the old frame without a dangling Tk image name.
         self.video.configure(image=self._placeholder_image, text=message)
@@ -166,7 +171,7 @@ class CameraPreview(ctk.CTkFrame):
                 packet.landmarks if self.show_landmarks.get() else (),
             )
         except (ValueError, cv2.error):
-            self.reset("Brak poprawnego obrazu z kamery")
+            self.reset(t("no_valid_image"))
             return
         # Creating and assigning CTkImage must happen on the GUI thread.
         self._image = ctk.CTkImage(light_image=image, dark_image=image, size=image.size)
@@ -178,4 +183,4 @@ class CameraPreview(ctk.CTkFrame):
         if self._last_frame_at is not None and (
             (time.monotonic() if now is None else now) - self._last_frame_at > 1.0
         ):
-            self.reset("Brak nowych klatek z kamery")
+            self.reset(t("no_new_frames"))

@@ -16,7 +16,7 @@ from core.calibration import (
     HeadSample,
 )
 from core.cursor_controller import CursorController, CursorSettings
-from ui.calibration_window import CalibrationWindow
+from ui.calibration_window import CAPTURE_TIMEOUT, CalibrationWindow
 
 POSITIONS = ((0.5, 0.5), (0.4, 0.5), (0.65, 0.5), (0.5, 0.35), (0.5, 0.7))
 
@@ -221,6 +221,9 @@ def wizard(manager):
     window._closed = False
     window._tick_id = None
     window._last_sample = window._capture_started = None
+    window._settle_until = window._live_position = None
+    window.settle_seconds = 0
+    window._auto_job = None
     window._focus_index = 0
     for name in (
         "heading",
@@ -269,7 +272,8 @@ def finish_wizard_points(wizard):
 def test_wizard_five_points_preview_then_explicit_save(wizard, parameters):
     finish_wizard_points(wizard)
     assert wizard.stage == "preview"
-    assert wizard.on_collect.call_count == 10
+    # Frozen on start and for every point; released only once, for the preview.
+    assert [c.args[0] for c in wizard.on_collect.call_args_list].count(False) == 1
     wizard.on_collect.assert_called_with(False)
     wizard.on_preview.assert_called_once_with(parameters)
     assert wizard.manager.active is None
@@ -298,7 +302,10 @@ def test_loss_duplicate_samples_timeout_and_repeat(wizard):
     assert len(wizard.manager.samples) == 0
     wizard.receive_sample(HeadSample(1, (0.5, 0.5), 3.0))
     assert len(wizard.manager.samples) == 1
-    with patch("ui.calibration_window.time.monotonic", return_value=wizard._capture_started + 11):
+    with patch(
+        "ui.calibration_window.time.monotonic",
+        return_value=wizard._capture_started + CAPTURE_TIMEOUT + 1,
+    ):
         wizard._tick()
     assert not wizard.capturing
     wizard.capture()
@@ -320,7 +327,9 @@ def test_failed_save_allows_retry_or_cancel(wizard):
 def test_failed_range_keeps_previous_calibration_and_allows_step_repeat(wizard, parameters):
     wizard.manager.active = parameters
     wizard.start()
-    populate(wizard.manager, (POSITIONS[0], (0.499, 0.5), *POSITIONS[2:]))
+    populate(wizard.manager)
+    wizard.manager.points["left"] = (0.499, 0.5)
+    wizard.capturing = False
     wizard.step = 4
     wizard.advance()
     assert wizard.stage == "collecting"
@@ -425,3 +434,68 @@ def test_no_camera_during_wizard_stops_capture_without_overwriting_profile(wizar
     assert CalibrationManager(wizard.manager.path).load() == parameters
     wizard.capture()
     assert wizard.capturing
+
+
+def test_directional_point_waits_until_head_moves_in_expected_direction(manager):
+    populate(manager)
+    manager.begin_step("left")
+    # Stable, but still at the center (e.g. head aimed at the collect button).
+    for _ in range(MIN_SAMPLES * 2):
+        assert not manager.add_sample((0.5, 0.5))
+    assert manager.last_rejection == "direction" and "left" not in manager.points
+    for _ in range(MIN_SAMPLES):
+        complete = manager.add_sample((0.45, 0.5))
+    assert complete and manager.points["left"] == (0.45, 0.5)
+    assert manager.last_rejection is None
+
+
+def test_tolerates_normal_landmark_jitter(manager):
+    manager.begin_step("center")
+    for n in range(MIN_SAMPLES):
+        complete = manager.add_sample((0.5 + (0.012 if n % 2 else -0.012), 0.5))
+    assert complete
+
+
+def test_hands_free_run_needs_no_clicks_and_keeps_cursor_frozen(wizard, parameters):
+    scheduled = []
+    wizard.after = MagicMock(side_effect=lambda ms, fn: scheduled.append(fn) or len(scheduled))
+    wizard.start()  # the only click
+    now = 0.0
+    for position in POSITIONS:
+        assert wizard.capturing
+        for _ in range(MIN_SAMPLES):
+            now += 0.05
+            wizard.receive_sample(HeadSample(1, position, now))
+        assert not wizard.capturing
+        # A blink-click at the frozen cursor cannot restart the point meanwhile.
+        assert wizard.primary.configure.call_args.kwargs["state"] == "disabled"
+        scheduled.pop()()  # the auto-advance timer fires
+    assert wizard.stage == "preview"
+    assert [c.args[0] for c in wizard.on_collect.call_args_list] == [True] * 5 + [False]
+    wizard.on_preview.assert_called_once_with(parameters)
+
+
+def test_failed_point_releases_cursor_for_manual_repeat(wizard):
+    wizard.start()
+    wizard.on_collect.reset_mock()
+    with patch("ui.calibration_window.time.monotonic", return_value=wizard._capture_started + 99):
+        wizard._tick()
+    wizard.on_collect.assert_called_once_with(False)
+    assert "Powtórz punkt" in wizard.status.configure.call_args.kwargs["text"]
+
+
+def test_capture_ignores_samples_while_user_moves_into_pose(wizard):
+    wizard.settle_seconds = 2.0
+    wizard.start()
+    wizard.capture()
+    now = 100.0
+    # The head still points at the button for the whole settle period.
+    for _ in range(40):
+        now += 0.05
+        wizard.receive_sample(HeadSample(1, (0.3, 0.3), now))
+    assert len(wizard.manager.samples) == 0 and wizard.capturing
+    for _ in range(MIN_SAMPLES + 2):
+        now += 0.05
+        wizard.receive_sample(HeadSample(1, (0.5, 0.5), now))
+    assert not wizard.capturing
+    assert wizard.manager.points["center"] == (0.5, 0.5)

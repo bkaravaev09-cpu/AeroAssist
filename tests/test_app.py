@@ -16,7 +16,7 @@ def prepare_session(app):
 
 
 def test_close_handler_registered(app):
-    app.protocol.assert_called_once_with("WM_DELETE_WINDOW", app.close)
+    app.protocol.assert_called_once_with("WM_DELETE_WINDOW", app._on_window_close)
 
 
 def test_start_stop_and_rapid_clicks_wait_for_completion(app):

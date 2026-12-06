@@ -1,10 +1,14 @@
 # Optional five-point head calibration
 
-Open **Kalibracja kursora → Rozpocznij kalibrację**. The wizard describes head
-movement, then guides the user through center, left, right, top, and bottom. For
-each point, assume a comfortable position and explicitly choose **Zbierz próbki**.
-After collection, choose **Dalej** or repeat that point. **Poprzedni punkt** allows
-earlier measurements to be redone without restarting all five points.
+Open **Kalibracja kursora → Rozpocznij kalibrację**. That is the only click: the
+cursor follows the nose, so a head-control user cannot hold a pose and click a
+button at the same time. After start the cursor is frozen and the wizard runs
+hands-free through center, left, right, top, and bottom, starting each point by
+itself 1.2 s after the previous one is recorded. The cursor is released for the
+preview (save / repeat) and whenever a point fails (timeout, lost tracking, range
+error), so **Powtórz punkt** or **Poprzedni punkt** can be chosen; repeating a point
+continues hands-free from there. The buttons stay available for mouse/keyboard users.
+The stability test advances its stages and finishes by itself for the same reason.
 
 The wizard uses the existing tracking session or starts it through the normal
 start/stop path. It never opens another camera or detector. Cursor positioning is
@@ -21,14 +25,22 @@ worker publishes a session-tagged `HeadSample` into a one-slot buffer. The GUI's
 existing 50 ms poll consumes it. Stale/previous-session data cannot fill the wizard.
 No Tk APIs are called by the worker.
 
+After **Zbierz próbki** is activated, samples are ignored for **2.5 seconds**
+(counted from the first live frame, with a countdown). With head control the head
+points at the button when it is activated, so without this pause the point recorded
+the button pose instead of the requested one. The wizard draws the live head
+position as a green dot (offsets amplified relative to the measured center).
+
 `CalibrationManager` keeps a rolling window of **20 distinct samples** per point.
 Coordinates must be finite, numeric, and between 0 and 1. The median is used for
-each axis; every sample must be within **0.01 normalized units** of that axis's
-median. An unstable window waits for stable measurements rather than accepting
+each axis; every sample must be within **0.015 normalized units** of that axis's
+median. Directional points are accepted only once the stable median is at least
+**0.015** from the measured center in the expected direction; otherwise the wizard
+asks to move further. An unstable window waits for stable measurements rather than accepting
 a single frame. Face loss clears the current window. Missing frames clear the
-window after one second; collecting for ten seconds without completing a stable
+window after one second; collecting for fifteen seconds without completing a stable
 window stops the attempt and offers a retry. These constants are in
-`core/calibration.py`.
+`core/calibration.py` and `ui/calibration_window.py`.
 
 The center supplies the neutral x/y. Left/right medians supply horizontal endpoints;
 top/bottom medians supply vertical endpoints. Each directional range must be at

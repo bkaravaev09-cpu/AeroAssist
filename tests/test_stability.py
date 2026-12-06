@@ -136,18 +136,19 @@ def feed(window, position, start, seconds, step=0.05):
 @pytest.mark.parametrize("calibrated", [True, False])
 def test_wizard_stages_and_sensitivity_only_without_five_point(calibrated):
     window = make_wizard(calibrated)
+    # Hands-free: every stage advances by itself (the cursor is frozen meanwhile).
     now = feed(window, (0.5, 0.5), 0.0, CENTER_HOLD)
     assert window.center == (0.5, 0.5)
-    window.next_stage()
     if not calibrated:
         assert window.stage == "amplitude"
         now = feed(window, (0.6, 0.5), now, AMPLITUDE_SECONDS)
-        assert window.peak == pytest.approx(0.1)
-        window.next_stage()
     assert window.stage == "stability"
     feed(window, (0.5, 0.5), now, STABILITY_SECONDS)
-    window.finish()
+    window.on_finish.assert_called_once()
     profile, center = window.on_finish.call_args.args
+    if not calibrated:
+        # Peak amplitude 0.1 -> AMPLITUDE_TARGET / 0.1.
+        assert profile.sensitivity == pytest.approx(1.5)
     assert (profile.sensitivity is None) == calibrated
     assert (center is None) == calibrated
     window.on_close.assert_called_once()

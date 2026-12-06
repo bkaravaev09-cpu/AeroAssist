@@ -3,6 +3,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from core import voice_assistant as voice
+from core.app_settings import AppSettings
 
 
 @pytest.fixture
@@ -29,6 +30,38 @@ def test_microphone_errors_are_handled(assistant, error):
     assistant.listen_and_execute()
     assert assistant.speak.call_count == 2
     assistant.recognizer.recognize_google.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "command,action",
+    [
+        ("otwórz klawiaturę", "open"),
+        ("uruchom klawiaturę", "open"),
+        ("klawiatura", "open"),
+        ("zamknij klawiaturę", "close"),
+        ("zmień język", "language"),
+    ],
+)
+def test_keyboard_voice_commands(assistant, command, action):
+    callback = MagicMock()
+    assistant.set_keyboard_callback(callback)
+    assistant._dispatch(command)
+    callback.assert_called_once_with(action)
+
+
+def test_open_keyboard_never_closes_an_open_keyboard():
+    from main import AeroAssistApp
+
+    app = AeroAssistApp.__new__(AeroAssistApp)
+    app.keyboard_window = None
+    app.app_settings = AppSettings()
+    with patch("main.OnScreenKeyboard") as keyboard:
+        keyboard.return_value.winfo_exists.return_value = True
+        app.open_keyboard_ui()
+        app.open_keyboard_ui()
+    keyboard.assert_called_once()
+    keyboard.return_value.destroy.assert_not_called()
+    keyboard.return_value.lift.assert_called_once()
 
 
 def test_speech_engine_failure_is_handled():
