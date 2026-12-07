@@ -100,6 +100,7 @@ def make_movable():
     keyboard.winfo_x = MagicMock(return_value=-1)
     keyboard.winfo_y = MagicMock(return_value=-1)
     keyboard.geometry = MagicMock()
+    keyboard._osk_hwnd = MagicMock(return_value=1)
     keyboard.handle = MagicMock()
     keyboard.handle_label = MagicMock()
     keyboard.after = MagicMock(return_value="job")
@@ -130,7 +131,7 @@ def test_click_picks_up_and_second_click_drops_for_head_control():
     keyboard._drag_end(event(500, 620))  # a plain click on the bar
     assert keyboard._follow and keyboard._follow_offset == (100, 20)
     keyboard._follow_tick()  # the keyboard follows the cursor, keeping the grab point
-    keyboard.geometry.assert_called_with("+600+630")
+    assert keyboard._pos == (600, 630)
     keyboard.on_moved.assert_not_called()
     keyboard._drag_start(event(700, 650))
     keyboard._drag_end(event(700, 650))  # second click: drop

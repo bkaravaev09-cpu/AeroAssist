@@ -55,10 +55,10 @@ def configure_real_cursor(app):
 def test_startup_profile_skips_sensitivity_when_five_point_is_active(app):
     app.cursor_profile_store.save(CursorProfile(smoothing=0.9, dead_zone=4.0, sensitivity=2.5))
     app._apply_cursor_profile(app.cursor_profile_store.load())
-    app.tracker.configure_cursor.assert_called_with(smoothing=0.9, dead_zone=4.0, sensitivity=2.5)
+    app.tracker.configure_cursor.assert_called_with(smoothing=0.85, dead_zone=4.0, sensitivity=2.5)
     app.calibration_manager.save(FIVE_POINT)
     app._apply_cursor_profile(app.cursor_profile_store.load())
-    app.tracker.configure_cursor.assert_called_with(smoothing=0.9, dead_zone=4.0)
+    app.tracker.configure_cursor.assert_called_with(smoothing=0.85, dead_zone=4.0)
 
 
 def test_saving_five_point_drops_stale_profile_sensitivity(app):
@@ -162,3 +162,11 @@ def test_wizard_tracking_loss_restarts_stage_and_blocks_finish():
     assert window.stability_samples == []
     window.finish()
     window.on_finish.assert_not_called()
+
+
+def test_profile_smoothing_is_capped_so_the_cursor_never_feels_frozen():
+    from core.cursor_profile import MAX_PROFILE_SMOOTHING, compute_profile
+
+    shaky = [(0.4 + i * 0.005, 0.5) for i in range(40)]  # wide spread: very high jitter
+    assert compute_profile(shaky).smoothing == MAX_PROFILE_SMOOTHING
+    assert CursorProfile(smoothing=0.95, dead_zone=2.0).cursor_changes()["smoothing"] == 0.85

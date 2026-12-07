@@ -7,7 +7,7 @@ from core.i18n import LANGUAGES, get_language, language_code, language_name, t
 from ui.camera_picker import CameraPicker
 from ui.icon import apply_icon
 
-PAGES = ("welcome", "camera", "eyes", "cursor", "done")
+PAGES = ("welcome", "camera", "eyes", "cursor", "tutorial", "done")
 
 
 class SetupWizard(ctk.CTkToplevel):
@@ -21,6 +21,7 @@ class SetupWizard(ctk.CTkToplevel):
         self.geometry("560x430")
         self.resizable(False, False)
         self.protocol("WM_DELETE_WINDOW", self.finish)
+        self.bind("<Escape>", lambda event: self.finish())
         apply_icon(self)
         self._content = None
         self._render()
@@ -44,6 +45,9 @@ class SetupWizard(ctk.CTkToplevel):
             fill="x", pady=(0, 12)
         )
         self.status = ctk.CTkLabel(frame, text="", wraplength=500, justify="left", anchor="w")
+        ctk.CTkLabel(
+            frame, text=t("escape_hint"), text_color="gray", wraplength=500, justify="left"
+        ).pack(side="bottom", anchor="w", pady=(0, 6))
         getattr(self, f"_page_{name}")(frame)
         self.status.pack(fill="x", pady=6)
         self._refresh_status()
@@ -77,6 +81,11 @@ class SetupWizard(ctk.CTkToplevel):
 
     def _page_cursor(self, frame):
         ctk.CTkButton(frame, text=t("calib_start"), command=self.app.open_calibration).pack(
+            anchor="w"
+        )
+
+    def _page_tutorial(self, frame):
+        ctk.CTkButton(frame, text=t("tutorial_button"), command=self.app.open_tutorial).pack(
             anchor="w"
         )
 

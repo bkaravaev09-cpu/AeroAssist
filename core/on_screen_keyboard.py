@@ -81,6 +81,7 @@ GWL_EXSTYLE = -20
 WS_EX_TOPMOST = 0x00000008
 WS_EX_TOOLWINDOW = 0x00000080
 WS_EX_NOACTIVATE = 0x08000000
+SWP_NOSIZE, SWP_NOZORDER, SWP_NOACTIVATE = 0x0001, 0x0004, 0x0010
 GW_HWNDNEXT = 2
 GA_ROOT = 2
 TRACK_INTERVAL_MS = 200
@@ -257,7 +258,12 @@ class OnScreenKeyboard(ctk.CTkToplevel):
         # CustomTkinter multiplies width/height by the DPI scaling but not x/y,
         # while screen metrics are in physical pixels (the process is DPI aware).
         scale = self._get_window_scaling()
-        self._screen = (self.winfo_screenwidth(), self.winfo_screenheight())
+        # Tk reports the screen in scaled units (864 instead of 1080 at 125%) while
+        # window coordinates are physical pixels: take the larger, physical size.
+        self._screen = (
+            max(self.winfo_screenwidth(), user32.GetSystemMetrics(0)),
+            max(self.winfo_screenheight(), user32.GetSystemMetrics(1)),
+        )
         kb_w = min(self.KB_WIDTH, int(self._screen[0] / scale) - 20)
         self._size_px = (int(kb_w * scale), int(self.KB_HEIGHT * scale))
         if position is None:
@@ -352,7 +358,24 @@ class OnScreenKeyboard(ctk.CTkToplevel):
         if not self._follow or self._closed:
             return
         pointer_x, pointer_y = self.winfo_pointerxy()
-        self._move_to(pointer_x - self._follow_offset[0], pointer_y - self._follow_offset[1])
+        x, y = clamp_position(
+            pointer_x - self._follow_offset[0],
+            pointer_y - self._follow_offset[1],
+            *self._size_px,
+            *self._screen,
+        )
+        # At a screen edge the keyboard stops but the pointer keeps going: pull the
+        # grab point back onto the handle so the "drop" click still lands on it.
+        scale = self._size_px[1] / self.KB_HEIGHT
+        grab_x = min(max(pointer_x - x, 12), self._size_px[0] - 12)
+        grab_y = min(max(pointer_y - y, 6), int(HANDLE_HEIGHT * scale) - 6)
+        self._follow_offset = (grab_x, grab_y)
+        if (x, y) != self._pos:
+            self._pos = (x, y)
+            # SetWindowPos only moves the window; Tk's geometry() re-lays out all keys.
+            user32.SetWindowPos(
+                self._osk_hwnd(), 0, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+            )
         self._follow_job = self.after(FOLLOW_INTERVAL_MS, self._follow_tick)
 
     def _stop_follow(self, report=True):
@@ -365,6 +388,7 @@ class OnScreenKeyboard(ctk.CTkToplevel):
                 pass
             self._follow_job = None
         if was_following and not self._closed:
+            self.geometry(f"+{self._pos[0]}+{self._pos[1]}")
             self.handle.configure(fg_color="#2c3e50")
             self.handle_label.configure(text=t("osk_handle"))
             if report:

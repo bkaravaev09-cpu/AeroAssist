@@ -3,7 +3,7 @@
 import logging
 import sys
 import threading
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -239,3 +239,99 @@ def test_setup_wizard_close_marks_first_run_done(app):
     app.setup_window = MagicMock()
     app._setup_closed()
     assert app.app_settings.first_run_done is True and app.setup_window is None
+
+
+def test_setup_start_is_stopped_again_when_windows_close(app):
+    app.toggle_system = MagicMock()
+    app._tracking_state = "stopped"
+    app._start_for_setup()
+    app.toggle_system.assert_called_once()
+    assert app._setup_started is True
+    app._tracking_state = "running"
+    app._request_stop = MagicMock()
+    app.tutorial_window = MagicMock()
+    app.cursor_clip = MagicMock()
+    with patch("main.window_rect", return_value=(10, 20, 300, 400)):
+        app._update_setup_state()
+    app.cursor_clip.confine.assert_called_with((10, 20, 300, 400))
+    app._request_stop.assert_not_called()
+    app.tutorial_window = None
+    app._update_setup_state()
+    app.cursor_clip.release.assert_called()
+    app._request_stop.assert_called_once()
+    assert app._setup_started is False
+
+
+def test_manual_tracking_survives_setup_windows(app):
+    app._tracking_state = "running"
+    app._start_for_setup()  # already running: not started by setup
+    app._request_stop = MagicMock()
+    app.cursor_clip = MagicMock()
+    app._update_setup_state()
+    app._request_stop.assert_not_called()
+
+
+def test_cursor_is_free_while_tracking_is_stopped(app):
+    app.eye_window = MagicMock()
+    app._tracking_state = "stopped"
+    app.cursor_clip = MagicMock()
+    app._update_setup_state()
+    app.cursor_clip.confine.assert_not_called()
+    app.cursor_clip.release.assert_called()
+
+
+def test_cursor_clip_skips_repeats_and_releases(monkeypatch):
+    from core.cursor_clip import CursorClip
+
+    user32 = MagicMock()
+    user32.ClipCursor.return_value = 1
+    monkeypatch.setattr("core.cursor_clip.ctypes.windll", MagicMock(user32=user32))
+    clip = CursorClip()
+    clip.confine((0, 0, 100, 100))
+    clip.confine((0, 0, 100, 100))
+    clip.confine((5, 5, 5, 5))  # empty: ignored
+    assert user32.ClipCursor.call_count == 1
+    clip.release()
+    clip.release()
+    assert user32.ClipCursor.call_count == 2
+
+
+def test_tracking_stops_when_calibration_ends_even_if_wizard_is_open(app):
+    app._tracking_state = "running"
+    app._setup_started = True
+    app.setup_window = MagicMock()
+    app.calibration_window = None
+    app._request_stop = MagicMock()
+    app.cursor_clip = MagicMock()
+    with patch("main.window_rect", return_value=(0, 0, 10, 10)):
+        app._update_setup_state()
+    app._request_stop.assert_called_once()
+
+
+def test_hotkey_closes_setup_windows_and_stops_tracking(app):
+    app.eye_window = MagicMock()
+    app.setup_window = MagicMock()
+    app._tracking_state = "running"
+    app._request_stop = MagicMock()
+    app.toggle_system = MagicMock()
+    eye, wizard = app.eye_window, app.setup_window
+    app._handle_ui_command("hotkey")
+    eye.cancel.assert_called_once()
+    wizard.finish.assert_called_once()
+    app._request_stop.assert_called_once()
+    app.toggle_system.assert_not_called()
+
+
+def test_head_range_is_mapped_onto_the_setup_window_and_restored(app):
+    app.tracker = MagicMock()
+    app._tracking_state = "running"
+    app.tutorial_window = MagicMock()
+    app.cursor_clip = MagicMock()
+    with patch("main.window_rect", return_value=(100, 50, 700, 450)):
+        app._update_setup_state()
+        app._update_setup_state()
+    app.tracker.set_monitor.assert_called_once_with((100, 50, 600, 400))
+    app.tutorial_window = None
+    app._update_setup_state()
+    assert app._setup_area is None
+    assert app.tracker.set_monitor.call_count == 2  # restored from the saved settings

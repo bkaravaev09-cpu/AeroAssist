@@ -13,6 +13,7 @@ from core.app_settings import SettingsStore
 from core.calibration import CalibrationManager, HeadSample
 from core.calibration_wizard import CalibrationWizard
 from core.camera import open_camera
+from core.cursor_clip import CursorClip, window_rect
 from core.cursor_controller import DEFAULT_CURSOR_SETTINGS
 from core.cursor_profile import CursorProfileStore
 from core.hotkey import GlobalHotkey
@@ -40,6 +41,7 @@ from ui.eye_calibration_window import EyeCalibrationWindow
 from ui.icon import apply_icon
 from ui.settings_window import SettingsWindow
 from ui.setup_wizard import SetupWizard
+from ui.tutorial_window import TutorialWindow
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +69,10 @@ class AeroAssistApp(ctk.CTk):
         self.calibration_window = None
         self.stability_window = None
         self.eye_window = None
+        self.tutorial_window = None
+        self.cursor_clip = CursorClip()
+        self._setup_started = False
+        self._setup_area = None
         self.settings_window = None
         self.setup_window = None
         self.detected_cameras = []
@@ -169,6 +175,109 @@ class AeroAssistApp(ctk.CTk):
         if not self.app_settings.first_run_done:
             self.update_settings(first_run_done=True)
 
+    # --- setup flow: confinement and automatic stop --------------------------
+    def _start_for_setup(self):
+        """Start tracking for a setup window; it is stopped again when setup ends."""
+        if self._tracking_state == "stopped":
+            self.toggle_system()
+            self._setup_started = True
+
+    def _setup_windows(self):
+        """Open setup windows, the one the user is working in first."""
+        windows = (
+            self.calibration_window,
+            self.stability_window,
+            self.eye_window,
+            self.tutorial_window,
+            self.setup_window,
+        )
+        return [window for window in windows if window is not None]
+
+    def _update_setup_state(self):
+        windows = self._setup_windows()
+        tracking = self._tracking_state in ("starting", "running")
+        if self._closing or not windows or not tracking:
+            self.cursor_clip.release()
+            self._restore_cursor_area()
+        else:
+            for window in windows:
+                rect = window_rect(window)
+                if rect is not None:
+                    # The head cursor must not wander off while setting up: it is
+                    # confined to the window and the head range is mapped onto it,
+                    # so the whole window is reachable (not just its edges).
+                    self.cursor_clip.confine(rect)
+                    self._map_cursor_to(rect)
+                    break
+        # Looking up/down narrows the eyes: a "blink" would pause tracking or
+        # scroll mid-calibration. Dangerous gestures stay off while calibrating.
+        if not self.tutorial_window:
+            self.tracker.practice_mode = bool(
+                self.calibration_window or self.stability_window or self.eye_window
+            )
+        # The wizard pages themselves need no camera: stop as soon as the last
+        # window that does (calibration, eye test, tutorial) is gone.
+        needs_tracking = (
+            self.calibration_window
+            or self.stability_window
+            or self.eye_window
+            or self.tutorial_window
+        )
+        if self._setup_started and not needs_tracking:
+            self._setup_started = False
+            if tracking:
+                self._request_stop()
+
+    def _close_setup_windows(self):
+        for window in (
+            self.calibration_window,
+            self.stability_window,
+            self.eye_window,
+            self.tutorial_window,
+        ):
+            if window is not None:
+                window.cancel()
+        if self.setup_window is not None:
+            self.setup_window.finish()
+
+    def _map_cursor_to(self, rect):
+        left, top, right, bottom = rect
+        area = (left, top, right - left, bottom - top)
+        if area != self._setup_area:
+            self._setup_area = area
+            self.tracker.set_monitor(area)
+
+    def _restore_cursor_area(self):
+        if self._setup_area is not None:
+            self._setup_area = None
+            self._apply_runtime_settings()
+
+    def open_tutorial(self):
+        if self._closing or self._lift_open_calibration_window():
+            return
+        self.tutorial_window = TutorialWindow(
+            self,
+            on_begin=self._begin_tutorial,
+            get_events=self.tracker.take_gesture_events,
+            get_head=self.tracker.get_head_position,
+            on_practice=self._set_practice_mode,
+            on_close=self._end_tutorial,
+        )
+
+    def _begin_tutorial(self):
+        if self._closing or self._tracking_state == "stopping":
+            return False
+        self._start_for_setup()
+        return self._tracking_state in ("starting", "running")
+
+    def _set_practice_mode(self, enabled):
+        self.tracker.practice_mode = bool(enabled)
+
+    def _end_tutorial(self):
+        self.tutorial_window = None
+        self.tracker.practice_mode = False
+        self._refresh_helper_windows()
+
     # --- eye calibration -----------------------------------------------------
     def open_eye_calibration(self):
         if self._closing or self._lift_open_calibration_window():
@@ -219,6 +328,11 @@ class AeroAssistApp(ctk.CTk):
     def _handle_ui_command(self, command):
         if command == "show":
             self.show_window()
+        elif command == "hotkey" and self._setup_windows():
+            # Emergency exit from setup: close every setup window and stop tracking.
+            self._close_setup_windows()
+            if self._tracking_state in ("starting", "running"):
+                self._request_stop()
         elif command in ("toggle", "hotkey"):
             self.toggle_system()
             if command == "hotkey":
@@ -315,6 +429,9 @@ class AeroAssistApp(ctk.CTk):
         ctk.CTkButton(
             content, text=t("settings_button"), command=self.open_settings, height=34
         ).pack(pady=5, padx=40, fill="x")
+        ctk.CTkButton(
+            content, text=t("tutorial_button"), command=self.open_tutorial, height=34
+        ).pack(pady=5, padx=40, fill="x")
 
         self.label_status = ctk.CTkLabel(
             content,
@@ -386,7 +503,12 @@ class AeroAssistApp(ctk.CTk):
         if self._closing or code == get_language():
             return
         # Open wizards hold already translated texts; close them before switching.
-        for window in (self.calibration_window, self.stability_window, self.eye_window):
+        for window in (
+            self.calibration_window,
+            self.stability_window,
+            self.eye_window,
+            self.tutorial_window,
+        ):
             if window is not None:
                 window.cancel()
         wizard_page = None
@@ -468,7 +590,12 @@ class AeroAssistApp(ctk.CTk):
             self.keyboard_window = None
 
     def _lift_open_calibration_window(self):
-        for window in (self.calibration_window, self.stability_window, self.eye_window):
+        for window in (
+            self.calibration_window,
+            self.stability_window,
+            self.eye_window,
+            self.tutorial_window,
+        ):
             if window is not None:
                 window.lift()
                 return True
@@ -496,8 +623,7 @@ class AeroAssistApp(ctk.CTk):
         # Freezing is owned by the wizard (on_collect); unfreezing here would let
         # the cursor jump between hands-free points.
         self._calibration_samples.clear()
-        if self._tracking_state == "stopped":
-            self.toggle_system()
+        self._start_for_setup()
         return self._tracking_state in ("starting", "running")
 
     def _preview_calibration(self, parameters):
@@ -592,8 +718,7 @@ class AeroAssistApp(ctk.CTk):
             return False
         # Freeze cursor movement while measuring; eye gestures stay active.
         self.tracker.set_calibration_collecting(True)
-        if self._tracking_state == "stopped":
-            self.toggle_system()
+        self._start_for_setup()
         return self._tracking_state in ("starting", "running")
 
     def _finish_stability_test(self, profile, center):
@@ -711,6 +836,7 @@ class AeroAssistApp(ctk.CTk):
         # This method and all lifecycle state transitions run on the GUI thread.
         if self._closing:
             return
+        self._setup_started = False  # a manual start/stop takes over from setup
         if self._tracking_state in ("starting", "running"):
             self._request_stop()
             return
@@ -893,6 +1019,7 @@ class AeroAssistApp(ctk.CTk):
         active_window = self.calibration_window or self.stability_window or self.eye_window
         if not self._closing:
             self._poll_ui_commands()
+        self._update_setup_state()
         if active_window is not None and not self._closing:
             sample = self._calibration_samples.take()
             if self._stop_event.is_set():
@@ -929,6 +1056,9 @@ class AeroAssistApp(ctk.CTk):
             self.stability_window.cancel()
         if self.eye_window is not None:
             self.eye_window.cancel()
+        if self.tutorial_window is not None:
+            self.tutorial_window.cancel()
+        self.cursor_clip.release()
         for window in (self.settings_window, self.setup_window):
             if window is not None:
                 (getattr(window, "close", None) or window.finish)()

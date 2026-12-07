@@ -1,3 +1,4 @@
+import collections
 import ctypes
 import math
 import threading
@@ -89,6 +90,21 @@ def _send_mouse(flag):
     user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
 
 
+# One face, like before: with more, MediaPipe runs its face detector on every frame
+# (a second model per frame) and the cursor loses smoothness. It then follows the
+# first face it locked on to, so a bystander does not take over the cursor.
+MAX_FACES = 1
+# A face that was tracked before keeps control unless another face is clearly bigger.
+KEEP_FACE_AREA_RATIO = 0.6
+FACE_JUMP_LIMIT = 0.2
+
+
+def face_area(landmarks):
+    xs = [point.x for point in landmarks]
+    ys = [point.y for point in landmarks]
+    return (max(xs) - min(xs)) * (max(ys) - min(ys))
+
+
 # ----------------- VisionTracker -----------------
 class VisionTracker:
     def __init__(self):
@@ -97,7 +113,7 @@ class VisionTracker:
 
         self.mp_face_mesh = mp.solutions.face_mesh
         self.face_mesh = self.mp_face_mesh.FaceMesh(
-            max_num_faces=1,
+            max_num_faces=MAX_FACES,
             refine_landmarks=True,
             min_detection_confidence=0.45,
             min_tracking_confidence=0.45,
@@ -109,6 +125,10 @@ class VisionTracker:
         self._calibration_collecting = threading.Event()
         self._head_position = None
         self._last_ear = None
+        self._last_nose = None
+        # Practice mode (tutorial): gestures are only reported, never performed.
+        self.practice_mode = False
+        self._gesture_events = collections.deque(maxlen=64)
 
         # Eye gestures can be switched off (dwell click only) and tuned in settings.
         self.eye_gestures_enabled = True
@@ -145,12 +165,17 @@ class VisionTracker:
         self.SCROLL_MIN_THRESHOLD = 0.012
         self.SCROLL_RANGE_FRACTION = 0.35  # of the calibrated up/down head range
         self.SCROLL_INTERVAL = 0.12
+        # A short right-eye wink is a right click even when the head is not level;
+        # scrolling starts only after the eye has been held this long.
+        self.SCROLL_DELAY = 0.3
         self.SCROLL_AMOUNT = WHEEL_DELTA
 
         # A wink squints the other eye as well, often below the blink threshold.
         # It still counts as a one-eye gesture while the other eye stays clearly
         # more open; otherwise it read as "both eyes closed".
         self.WINK_RATIO = 1.3
+        self.PAUSE_MAX_RAISE = 0.03  # head raised more than this: pause blinks ignored
+        self.PITCH_EAR_GAIN = 4.0  # EAR boost per unit of head raise (0.1 raise = +40%)
         self.WINK_OPEN_FACTOR = 0.8
 
         # Ассистент (> 1.5 сек удержания обоих глаз)
@@ -163,6 +188,48 @@ class VisionTracker:
         self.max_blink_window = 2.8
         self.last_blink_registered = 0.0
         self._preview_landmarks = None
+
+    def _emit(self, name, always=False):
+        """Record a recognised gesture; True when it should really be performed.
+
+        Practice mode only suppresses gestures that could do harm. Left clicks stay
+        real (``always``): with head control they are the only way to press the
+        buttons of the practice window itself, e.g. to leave it.
+        """
+        self._gesture_events.append(name)
+        return always or not self.practice_mode
+
+    def take_gesture_events(self):
+        events = []
+        while True:
+            try:
+                events.append(self._gesture_events.popleft())
+            except IndexError:
+                return events
+
+    def select_face(self, faces):
+        """Pick the user among several detected faces: the biggest (closest) one.
+
+        The face followed so far is kept while it is not much smaller than the
+        biggest one, so a person walking behind does not steal the cursor.
+        """
+        if len(faces) == 1:
+            return faces[0]
+        scored = [(face_area(face.landmark), face) for face in faces]
+        biggest_area, biggest = max(scored, key=lambda item: item[0])
+        if self._last_nose is not None:
+            last_x, last_y = self._last_nose
+
+            def distance(item):
+                nose = item[1].landmark[4]
+                return math.hypot(nose.x - last_x, nose.y - last_y)
+
+            area, face = min(scored, key=distance)
+            if distance((area, face)) <= FACE_JUMP_LIMIT and area >= biggest_area * (
+                KEEP_FACE_AREA_RATIO
+            ):
+                return face
+        return biggest
 
     def get_preview_landmarks(self):
         """Snapshot the last detection only when the camera worker samples a preview."""
@@ -208,7 +275,8 @@ class VisionTracker:
         if not self.dwell_enabled:
             return
         if self.dwell.update(position, now):
-            win32_click()
+            if self._emit("dwell_click", always=True):
+                win32_click()
             self.last_click_time = now
             print("[КЛИК] Клик по зависанию курсора")
         progress = self.dwell.progress
@@ -289,12 +357,13 @@ class VisionTracker:
         self._preview_landmarks = None
 
         if not results.multi_face_landmarks:
+            self._last_nose = None
             self.reset_cursor()
             self.dwell.reset()
             self._dwell_ring = None
             return
 
-        landmarks = results.multi_face_landmarks[0].landmark
+        landmarks = self.select_face(results.multi_face_landmarks).landmark
         self._preview_landmarks = landmarks
         now = time.time()
 
@@ -307,6 +376,7 @@ class VisionTracker:
             return
         left_ear = self.calculate_ear(landmarks, 159, 145, 33, 133)
         self._head_position = (nose.x, nose.y)
+        self._last_nose = (nose.x, nose.y)
         right_ear = self.calculate_ear(landmarks, 386, 374, 362, 263)
         self._last_ear = (float(left_ear), float(right_ear))
         avg_ear = (left_ear + right_ear) / 2.0
@@ -329,6 +399,12 @@ class VisionTracker:
                 )
             return
 
+        # Raising the head makes the eyes look narrower to the camera, so the lids
+        # seem half closed: compensate in proportion to how far the head is raised.
+        raised = max(0.0, self.center_y - nose.y)
+        pitch_factor = 1.0 + self.PITCH_EAR_GAIN * raised
+        left_ear *= pitch_factor
+        right_ear *= pitch_factor
         left_closed = left_ear < self.blink_threshold
         right_closed = right_ear < self.blink_threshold
         open_floor = self.blink_threshold * self.WINK_OPEN_FACTOR
@@ -345,7 +421,14 @@ class VisionTracker:
 
         # 2. Пауза отслеживания (4 быстрых моргания обоими глазами)
         if both_closed:
-            if not self.both_eyes_was_closed and (now - self.last_blink_registered > 0.18):
+            # Aiming at the top of the screen squints the eyes: never count that as a
+            # deliberate pause blink.
+            head_level = raised <= self.PAUSE_MAX_RAISE
+            if (
+                head_level
+                and not self.both_eyes_was_closed
+                and (now - self.last_blink_registered > 0.18)
+            ):
                 self.both_eyes_was_closed = True
                 self.last_blink_registered = now
                 self.blink_timestamps.append(now)
@@ -357,7 +440,7 @@ class VisionTracker:
                 if len(self.blink_timestamps) >= 4:
                     print("[СИСТЕМА] Пауза слежения по 4 морганиям!")
                     self.blink_timestamps.clear()
-                    if on_shutdown_trigger:
+                    if self._emit("pause") and on_shutdown_trigger:
                         on_shutdown_trigger()
                     return
         else:
@@ -372,7 +455,7 @@ class VisionTracker:
             ) and not self.assistant_triggered:
                 self.assistant_triggered = True
                 print("[ГОЛОС] Запуск ассистента...")
-                if on_assistant_trigger:
+                if self._emit("voice") and on_assistant_trigger:
                     on_assistant_trigger()
         else:
             self.eyes_closed_start = None
@@ -408,12 +491,14 @@ class VisionTracker:
                 self.left_eye_closed_start = None
                 if (now - self.last_click_time) > 0.35:
                     if hold_duration >= self.LEFT_HOLD_THRESHOLD:
-                        win32_double_click()
+                        if self._emit("double_click", always=True):
+                            win32_double_click()
                         self.dwell.reset()
                         self.last_click_time = now
                         print("[КЛИК] Двойной левый клик (зажатие)")
                     else:
-                        win32_click()
+                        if self._emit("left_click", always=True):
+                            win32_click()
                         self.dwell.reset()
                         self.last_click_time = now
                         print("[КЛИК] Левый клик по окну")
@@ -424,10 +509,13 @@ class VisionTracker:
                 self.right_eye_closed_start = now
                 self.right_scroll_triggered = False
             # Скролл, пока правый глаз зажат и голова наклонена
-            direction = self.scroll_direction(nose.y)
+            direction = None
+            if now - self.right_eye_closed_start >= self.SCROLL_DELAY:
+                direction = self.scroll_direction(nose.y)
             if direction and now - self.last_scroll_time >= self.SCROLL_INTERVAL:
                 # Positive wheel delta scrolls up (head raised), negative scrolls down.
-                win32_scroll(direction * self.SCROLL_AMOUNT)
+                if self._emit("scroll"):
+                    win32_scroll(direction * self.SCROLL_AMOUNT)
                 self.last_scroll_time = now
                 if not self.right_scroll_triggered:
                     print(f"[СКРОЛЛ] {'вверх' if direction > 0 else 'вниз'}")
@@ -436,7 +524,8 @@ class VisionTracker:
             if self.right_eye_closed_start is not None and not self.right_scroll_triggered:
                 hold_duration = now - self.right_eye_closed_start
                 if hold_duration < 0.6:
-                    win32_right_click()
+                    if self._emit("right_click"):
+                        win32_right_click()
                     print("[КЛИК] Правый клик")
             self.right_eye_closed_start = None
             self.right_scroll_triggered = False

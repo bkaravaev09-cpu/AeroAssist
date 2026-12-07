@@ -19,6 +19,12 @@ logger = logging.getLogger(__name__)
 
 AMPLITUDE_TARGET = 0.15
 MIN_STABILITY_SAMPLES = 10
+# Smoothing 0.95 makes the cursor trail the head by about 0.7 s (it feels frozen).
+# The stability test never picks more than this, and older saved profiles are capped too.
+MAX_PROFILE_SMOOTHING = 0.85
+# The default is 1.9; a test with exaggerated head movement must not drag the cursor
+# down to a crawl (1.0 means the head has to travel across half the picture).
+MIN_PROFILE_SENSITIVITY = 1.5
 
 
 @dataclass(frozen=True)
@@ -36,7 +42,10 @@ class CursorProfile:
         )
 
     def cursor_changes(self):
-        changes = {"smoothing": self.smoothing, "dead_zone": self.dead_zone}
+        changes = {
+            "smoothing": min(self.smoothing, MAX_PROFILE_SMOOTHING),
+            "dead_zone": self.dead_zone,
+        }
         if self.sensitivity is not None:
             changes["sensitivity"] = self.sensitivity
         return changes
@@ -63,14 +72,14 @@ def compute_profile(stability_samples, peak=None, fine_mode=False):
     if len(stability_samples) < MIN_STABILITY_SAMPLES:
         raise ValueError("Not enough stability samples")
     jitter = measure_jitter(stability_samples)
-    smoothing = max(0.55, min(0.95, 0.70 + jitter * 25.0))
+    smoothing = max(0.55, min(MAX_PROFILE_SMOOTHING, 0.70 + jitter * 25.0))
     dead_zone = max(1.0, min(10.0, 1.5 + jitter * 60.0))
     if fine_mode:
-        smoothing = min(smoothing, 0.90)
+        smoothing = min(smoothing, 0.80)
         dead_zone = min(dead_zone, 6.0)
     sensitivity = None
     if peak is not None:
-        sensitivity = max(1.0, min(3.0, AMPLITUDE_TARGET / max(peak, 1e-3)))
+        sensitivity = max(MIN_PROFILE_SENSITIVITY, min(3.0, AMPLITUDE_TARGET / max(peak, 1e-3)))
         if fine_mode:
             sensitivity = max(1.0, sensitivity * 0.6)
     return CursorProfile(smoothing=smoothing, dead_zone=dead_zone, sensitivity=sensitivity)

@@ -217,7 +217,8 @@ def test_right_eye_hold_with_head_tilt_scrolls_continuously(tracker, nose_y, sig
             head_frame(tracker, 10 + step * 0.2, 0.3, 0.05, nose_y)
         head_frame(tracker, 12.5, 0.3, 0.3, 0.55)
     # Head raised -> wheel up (positive), lowered -> wheel down; repeats while held.
-    assert scroll.call_count == 10
+    # The first frame (0 s) and the one at 0.2 s are inside the 0.3 s scroll delay.
+    assert scroll.call_count == 8
     assert all(call.args[0] == sign * vision.WHEEL_DELTA for call in scroll.call_args_list)
     # The cursor stays over the page while scrolling; no right click on release.
     assert move.call_count <= 1
@@ -250,3 +251,64 @@ def test_squinting_left_eye_during_right_wink_is_not_both_eyes_closed(tracker):
             head_frame(tracker, 10 + step * 0.2, 0.13, 0.04, 0.60, assistant=assistant)
     assistant.assert_not_called()
     assert scroll.called
+
+
+def make_face(center_x, center_y, size):
+    """A fake face: corner points spanning ``size`` and the nose at the centre."""
+    points = [SimpleNamespace(x=center_x, y=center_y)] * 468
+    points[0] = SimpleNamespace(x=center_x - size / 2, y=center_y - size / 2)
+    points[1] = SimpleNamespace(x=center_x + size / 2, y=center_y + size / 2)
+    return SimpleNamespace(landmark=points[:4] + [SimpleNamespace(x=center_x, y=center_y)])
+
+
+def test_biggest_face_is_the_user(tracker):
+    user, bystander = make_face(0.5, 0.5, 0.4), make_face(0.8, 0.3, 0.15)
+    assert tracker.select_face([bystander, user]) is user
+
+
+def test_tracked_face_is_not_stolen_by_a_slightly_bigger_one(tracker):
+    user = make_face(0.4, 0.5, 0.30)
+    tracker._last_nose = (0.4, 0.5)
+    slightly_bigger = make_face(0.75, 0.5, 0.36)
+    assert tracker.select_face([slightly_bigger, user]) is user
+
+
+def test_much_bigger_face_takes_over(tracker):
+    tracker._last_nose = (0.4, 0.5)
+    small = make_face(0.4, 0.5, 0.1)
+    big = make_face(0.75, 0.5, 0.5)
+    assert tracker.select_face([small, big]) is big
+
+
+def test_practice_mode_reports_gestures_without_acting(tracker):
+    tracker.practice_mode = True
+    assistant, pause = MagicMock(), MagicMock()
+    with (
+        patch.object(vision, "win32_click") as click,
+        patch.object(vision, "win32_right_click") as right_click,
+    ):
+        frame(tracker, 10, 0.05, 0.3)
+        frame(tracker, 10.1, 0.3, 0.3)
+        frame(tracker, 11, 0.3, 0.05)
+        frame(tracker, 11.1, 0.3, 0.3)
+        for now in (20, 22, 23):
+            frame(tracker, now, 0.05, 0.05, assistant=assistant, pause=pause)
+        click.assert_called_once()  # left clicks stay real: they press the window buttons
+        right_click.assert_not_called()
+    assistant.assert_not_called()
+    events = tracker.take_gesture_events()
+    assert "left_click" in events and "right_click" in events and "voice" in events
+    assert tracker.take_gesture_events() == []
+
+
+def test_short_right_wink_clicks_even_with_head_tilted(tracker):
+    tracker.center_y = 0.3  # nose at 0.55 is far below the neutral height
+    with (
+        patch.object(vision, "win32_right_click") as right_click,
+        patch.object(vision, "win32_scroll") as scroll,
+    ):
+        frame(tracker, 10, 0.3, 0.05)
+        frame(tracker, 10.15, 0.3, 0.05)
+        frame(tracker, 10.2, 0.3, 0.3)
+        right_click.assert_called_once()
+        scroll.assert_not_called()
