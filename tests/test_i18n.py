@@ -144,12 +144,13 @@ def test_every_intent_has_phrases_in_every_language():
         assert all(phrases[code] for code in phrases), name
 
 
-def test_voice_uses_recognition_locale_and_speaks_in_selected_language(speaker):
+def test_voice_speaks_in_selected_language(speaker):
     speaker.set_language("uk")
-    speaker.recognizer.recognize_google.return_value = "Відкрий клавіатуру"
-    with patch("core.voice_assistant.sr.Microphone"):
+    with (
+        patch("core.voice_assistant.sr.Microphone"),
+        patch.object(speaker, "recognize", return_value="відкрий клавіатуру"),
+    ):
         speaker.listen_and_execute()
-    assert speaker.recognizer.recognize_google.call_args.kwargs == {"language": "uk-UA"}
     spoken = [call.args[0] for call in speaker.speak.call_args_list]
     assert spoken == ["Слухаю команду", "Відкриваю екранну клавіатуру"]
     speaker._run_keyboard_action.assert_called_once_with("open")

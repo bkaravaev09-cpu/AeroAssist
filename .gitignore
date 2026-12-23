@@ -1,4 +1,6 @@
 venv/
+models/
+installer/Output/
 __pycache__/
 *.py[cod]
 build/

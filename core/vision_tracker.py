@@ -175,6 +175,11 @@ class VisionTracker:
         # more open; otherwise it read as "both eyes closed".
         self.WINK_RATIO = 1.3
         self.PAUSE_MAX_RAISE = 0.03  # head raised more than this: pause blinks ignored
+        self.REOPEN_FACTOR = 1.06
+        self.PAUSE_BLINK_MIN = 0.18  # reflex blinks are shorter than this
+        self.PAUSE_BLINK_MAX = 0.9
+        self._left_down = self._right_down = False
+        self._pause_blink_start = None
         self.PITCH_EAR_GAIN = 4.0  # EAR boost per unit of head raise (0.1 raise = +40%)
         self.WINK_OPEN_FACTOR = 0.8
 
@@ -185,7 +190,7 @@ class VisionTracker:
         # Пауза слежения (4 моргания обоими глазами)
         self.both_eyes_was_closed = False
         self.blink_timestamps = []
-        self.max_blink_window = 2.8
+        self.max_blink_window = 3.2
         self.last_blink_registered = 0.0
         self._preview_landmarks = None
 
@@ -405,8 +410,12 @@ class VisionTracker:
         pitch_factor = 1.0 + self.PITCH_EAR_GAIN * raised
         left_ear *= pitch_factor
         right_ear *= pitch_factor
-        left_closed = left_ear < self.blink_threshold
-        right_closed = right_ear < self.blink_threshold
+        # Hysteresis: a closed eye must open clearly before it counts as open again,
+        # otherwise a value hovering at the threshold "blinks" many times a second.
+        reopen = self.blink_threshold * self.REOPEN_FACTOR
+        left_closed = left_ear < (reopen if self._left_down else self.blink_threshold)
+        right_closed = right_ear < (reopen if self._right_down else self.blink_threshold)
+        self._left_down, self._right_down = left_closed, right_closed
         open_floor = self.blink_threshold * self.WINK_OPEN_FACTOR
         left_wink = left_closed and (
             not right_closed or right_ear >= max(open_floor, left_ear * self.WINK_RATIO)
@@ -419,32 +428,30 @@ class VisionTracker:
             # Head/dwell control only: blinking must never click, scroll or pause.
             left_wink = right_wink = both_closed = False
 
-        # 2. Пауза отслеживания (4 быстрых моргания обоими глазами)
+        # 2. Пауза отслеживания (4 осознанных моргания обоими глазами)
+        # Counted when the eyes reopen: only closures longer than a reflex blink count.
         if both_closed:
-            # Aiming at the top of the screen squints the eyes: never count that as a
-            # deliberate pause blink.
-            head_level = raised <= self.PAUSE_MAX_RAISE
+            if self._pause_blink_start is None:
+                self._pause_blink_start = now
+        elif self._pause_blink_start is not None:
+            held = now - self._pause_blink_start
+            self._pause_blink_start = None
+            # Aiming at the top of the screen squints the eyes: never a pause blink.
             if (
-                head_level
-                and not self.both_eyes_was_closed
-                and (now - self.last_blink_registered > 0.18)
+                self.PAUSE_BLINK_MIN <= held <= self.PAUSE_BLINK_MAX
+                and raised <= self.PAUSE_MAX_RAISE
             ):
-                self.both_eyes_was_closed = True
-                self.last_blink_registered = now
                 self.blink_timestamps.append(now)
                 self.blink_timestamps = [
                     t for t in self.blink_timestamps if now - t <= self.max_blink_window
                 ]
-                print(f"[ДЕТЕКТОР] Моргание: {len(self.blink_timestamps)}/4")
-
+                print(f"[ДЕТЕКТОР] Моргание: {len(self.blink_timestamps)}/4 ({held:.2f} с)")
                 if len(self.blink_timestamps) >= 4:
                     print("[СИСТЕМА] Пауза слежения по 4 морганиям!")
                     self.blink_timestamps.clear()
                     if self._emit("pause") and on_shutdown_trigger:
                         on_shutdown_trigger()
                     return
-        else:
-            self.both_eyes_was_closed = False
 
         # 3. Голосовой ассистент (> 1.5 сек закрытия обоих глаз)
         if both_closed:

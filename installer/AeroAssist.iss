@@ -1,4 +1,4 @@
-; Inno Setup script. Build the folder first (build.ps1), then compile this file
+﻿; Inno Setup script. Build the folder first (build.ps1), then compile this file
 ; with ISCC.exe installer\AeroAssist.iss  ->  installer\Output\AeroAssist-Setup-1.0.0.exe
 #define AppName "AeroAssist"
 #define AppVersion "1.0.0"
@@ -8,6 +8,7 @@
 AppId={{6E2A4F0B-7C1D-4B8E-9A55-AE0A551570A1}
 AppName={#AppName}
 AppVersion={#AppVersion}
+AppPublisher=Bohdan Karavaiev, Kira Bevziuk
 DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
 OutputDir=Output
@@ -24,9 +25,6 @@ WizardStyle=modern
 
 [Languages]
 Name: "polish"; MessagesFile: "compiler:Languages\Polish.isl"
-Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
-Name: "ukrainian"; MessagesFile: "compiler:Languages\Ukrainian.isl"
-Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked

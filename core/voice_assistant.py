@@ -1,10 +1,13 @@
+import ctypes
 import subprocess
+import unicodedata
 import webbrowser
 from urllib.parse import quote_plus
 
 import pyttsx3
 import speech_recognition as sr
 
+from core import offline_speech
 from core.i18n import DEFAULT_LANGUAGE, SPEECH_LOCALES, t
 
 # Voice commands per language. An intent matches when any phrase occurs in the
@@ -68,7 +71,7 @@ INTENTS = (
     (
         "window",
         {
-            "pl": ("przełącz", "zmień okno", "następne"),
+            "pl": ("przełącz", "przełęcz", "zmień okn", "zmiana okn", "następne", "okno", "okna"),
             "ru": ("переключи", "смени окно", "следующее окно", "следующее"),
             "uk": ("перемкни", "зміни вікно", "наступне вікно", "наступне"),
             "en": ("switch window", "next window", "alt tab"),
@@ -77,7 +80,7 @@ INTENTS = (
     (
         "desktop",
         {
-            "pl": ("pulpit", "zminimalizuj"),
+            "pl": ("pulpit", "zminimalizuj", "minimalizuj"),
             "ru": ("рабочий стол", "сверни"),
             "uk": ("робочий стіл", "згорни"),
             "en": ("desktop", "minimize"),
@@ -103,6 +106,32 @@ INTENTS = (
     ),
 )
 
+# Whole commands the offline model may pick from when free dictation mishears one.
+GRAMMAR = (
+    "otwórz klawiaturę",
+    "pokaż klawiaturę",
+    "klawiatura",
+    "zamknij klawiaturę",
+    "schowaj klawiaturę",
+    "wyłącz klawiaturę",
+    "zmień język",
+    "zmień okno",
+    "przełącz okno",
+    "następne okno",
+    "przełącz",
+    "pulpit",
+    "pokaż pulpit",
+    "zminimalizuj",
+    "notatnik",
+    "otwórz notatnik",
+    "kalkulator",
+    "otwórz kalkulator",
+    "przeglądarka",
+    "otwórz przeglądarkę",
+    "internet",
+    "youtube",
+)
+
 # Substrings identifying an installed Windows TTS voice for each language.
 VOICE_HINTS = {
     "pl": ("polish", "paulina", "pl-pl", "pl_pl"),
@@ -110,6 +139,23 @@ VOICE_HINTS = {
     "uk": ("ukrainian", "uk-ua", "uk_ua"),
     "en": ("english", "zira", "david", "en-us", "en_us", "en-gb"),
 }
+
+
+def normalize(text):
+    """Lower case without diacritics: recognition often drops or changes them."""
+    text = unicodedata.normalize("NFKD", text.lower().replace("ł", "l"))
+    return "".join(char for char in text if not unicodedata.combining(char))
+
+
+def show_desktop():
+    """Minimise all windows by asking the taskbar; Win+D as a fallback."""
+    user32 = ctypes.windll.user32
+    taskbar = user32.FindWindowW("Shell_TrayWnd", None)
+    if taskbar and user32.PostMessageW(taskbar, 0x0111, 419, 0):  # WM_COMMAND, MIN_ALL
+        return
+    import pyautogui
+
+    pyautogui.hotkey("win", "d")
 
 
 class PolishVoiceAssistant:
@@ -175,11 +221,7 @@ class PolishVoiceAssistant:
                 audio = self.recognizer.listen(source, timeout=5, phrase_time_limit=5)
 
                 print("[Recognition]: Processing speech...")
-                command = (
-                    self.recognizer.recognize_google(audio, language=SPEECH_LOCALES[self.language])
-                    .lower()
-                    .strip()
-                )
+                command = self.recognize(audio)
                 print(f"[Recognized]: '{command}'")
                 self._dispatch(command)
         except sr.WaitTimeoutError:
@@ -192,10 +234,27 @@ class PolishVoiceAssistant:
             print(f"[Microphone Error]: {e}")
             self._say("v_mic_problem")
 
+    def recognize(self, audio):
+        """Recognise a recorded command on this computer (no server, no limits).
+
+        Free dictation comes first (needed for search queries). When it matches no
+        command, the model is asked again with only the known commands to choose from.
+        """
+        pcm = audio.get_raw_data(convert_rate=offline_speech.SAMPLE_RATE, convert_width=2)
+        text = offline_speech.transcribe(pcm).lower()
+        if self.match_intent(text) is None:
+            guess = offline_speech.transcribe(pcm, GRAMMAR).lower()
+            if "[unk]" not in guess and self.match_intent(guess) is not None:
+                return guess
+        if not text:
+            raise sr.UnknownValueError()
+        return text
+
     def match_intent(self, cmd):
         """Name of the first intent whose phrase occurs in ``cmd`` (or None)."""
+        plain = normalize(cmd)
         for intent, phrases in INTENTS:
-            if any(phrase in cmd for phrase in phrases.get(self.language, ())):
+            if any(normalize(phrase) in plain for phrase in phrases.get(self.language, ())):
                 return intent
         return None
 
@@ -236,9 +295,7 @@ class PolishVoiceAssistant:
             pyautogui.hotkey("alt", "tab")
         elif intent == "desktop":
             self._say("v_desktop")
-            import pyautogui
-
-            pyautogui.hotkey("win", "d")
+            show_desktop()
         elif intent == "notepad":
             self._say("v_notepad")
             subprocess.Popen(["notepad.exe"])

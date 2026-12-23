@@ -29,5 +29,9 @@ Produces the one-folder build `dist\AeroAssist\AeroAssist.exe` (one-file would u
 - While the setup wizard, calibrations, eye calibration or the tutorial is open and tracking is running, the cursor is confined to that window (it cannot leave the program). Stopping control (`Ctrl+Shift+F9`) frees it.
 - Tracking started by a setup window is switched off again when the last setup window closes. Tracking you started yourself is left running.
 - Eye calibration gives about 8 s to get ready, 7 s with open eyes and 8 s with closed eyes (beeps mark each phase).
-- Only one person controls the cursor: with several faces in the picture the biggest (closest) face is followed, and the tracked face is kept unless another one is much bigger.
+- Only one face is tracked (the first one MediaPipe locks onto); extra people in the picture are ignored once tracking has started.
 - **Tutorial** (main window or last wizard page): practise every gesture in a mode where nothing is really clicked.
+
+## Language and voice (current)
+- Interface, installer and voice commands are Polish only.
+- Speech is recognised offline with Vosk (no internet, no request limit). The model is bundled in the installer; developers fetch it with `python scripts/get_speech_model.py`.

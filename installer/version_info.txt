@@ -3,7 +3,7 @@ VSVersionInfo(
                     OS=0x40004, fileType=0x1, subtype=0x0, date=(0, 0)),
   kids=[
     StringFileInfo([StringTable('040904B0', [
-      StringStruct('CompanyName', 'AeroAssist'),
+      StringStruct('CompanyName', 'Bohdan Karavaiev, Kira Bevziuk'),
       StringStruct('FileDescription', 'AeroAssist - head and eye controlled computer interface'),
       StringStruct('FileVersion', '1.0.0'),
       StringStruct('InternalName', 'AeroAssist'),

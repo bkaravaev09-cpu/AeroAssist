@@ -39,7 +39,7 @@ def test_four_fast_blinks_pause_tracking(tracker):
     callback = MagicMock()
     for now in (10, 10.5, 11, 11.5):
         frame(tracker, now, 0.05, 0.05, pause=callback)
-        frame(tracker, now + 0.1, 0.3, 0.3)
+        frame(tracker, now + 0.25, 0.3, 0.3, pause=callback)
     callback.assert_called_once()
 
 
@@ -50,7 +50,7 @@ def test_four_blinks_stop_camera_session_and_allow_restart(tracker, app):
     app.camera_thread.is_alive.return_value = False
     for now in (10, 10.5, 11, 11.5):
         frame(tracker, now, 0.05, 0.05, pause=app.pause_tracking_from_gesture)
-        frame(tracker, now + 0.1, 0.3, 0.3)
+        frame(tracker, now + 0.25, 0.3, 0.3, pause=app.pause_tracking_from_gesture)
     assert app._stop_event.is_set()
     app.label_status.configure.assert_not_called()
     app._worker_events.put((app._session_id, "stopped", None))
@@ -67,6 +67,19 @@ def test_slow_blinks_do_not_pause(tracker):
     for now in (10, 14, 18, 22):
         frame(tracker, now, 0.05, 0.05, pause=callback)
         frame(tracker, now + 0.1, 0.3, 0.3)
+    callback.assert_not_called()
+
+
+def test_reflex_blinks_and_threshold_jitter_do_not_pause(tracker):
+    callback = MagicMock()
+    for now in (10, 10.5, 11, 11.5):  # reflex blinks: too short to count
+        frame(tracker, now, 0.05, 0.05, pause=callback)
+        frame(tracker, now + 0.1, 0.3, 0.3, pause=callback)
+    callback.assert_not_called()
+    tracker.blink_threshold = 0.2
+    for step in range(20):  # values hovering around the threshold are one closure
+        value = 0.19 if step % 2 else 0.21
+        frame(tracker, 20 + step * 0.2, value, value, pause=callback)
     callback.assert_not_called()
 
 
@@ -178,7 +191,7 @@ def test_calibration_collection_freezes_movement_but_preserves_eye_gestures(trac
         frame(tracker, 14, 0.3, 0.3)
         for now in (20, 20.5, 21, 21.5):
             frame(tracker, now, 0.05, 0.05, pause=pause)
-            frame(tracker, now + 0.1, 0.3, 0.3)
+            frame(tracker, now + 0.25, 0.3, 0.3, pause=pause)
         pause.assert_called_once()
         move.assert_not_called()
     assert tracker.get_head_position() == (0.5, 0.55)

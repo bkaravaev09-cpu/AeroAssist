@@ -813,7 +813,7 @@ PL.update(
         "wiz_step": "Krok {number}/{total}",
         "wiz_welcome_title": "Witaj w AeroAssist",
         "wiz_welcome_text": (
-            "Ten kreator ustawi język, kamerę i kalibrację. Każdy krok można pominąć "
+            "Ten kreator pomoże ustawić kamerę i kalibrację. Każdy krok można pominąć "
             "i wrócić do niego w Ustawieniach."
         ),
         "wiz_camera_title": "Kamera",

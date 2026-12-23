@@ -1,9 +1,9 @@
-"""First-run wizard: language, camera, eye calibration and cursor calibration."""
+"""First-run wizard: camera, eye calibration and cursor calibration."""
 
 import customtkinter as ctk
 
 from core.hotkey import HOTKEY_LABEL
-from core.i18n import LANGUAGES, get_language, language_code, language_name, t
+from core.i18n import t
 from ui.camera_picker import CameraPicker
 from ui.icon import apply_icon
 
@@ -65,11 +65,7 @@ class SetupWizard(ctk.CTkToplevel):
 
     # --- pages ----------------------------------------------------------
     def _page_welcome(self, frame):
-        menu = ctk.CTkOptionMenu(
-            frame, values=list(LANGUAGES.values()), command=self._language_selected, width=200
-        )
-        menu.set(language_name(get_language()))
-        menu.pack(anchor="w")
+        pass
 
     def _page_camera(self, frame):
         CameraPicker(frame, self.app).pack(fill="x")
@@ -111,11 +107,6 @@ class SetupWizard(ctk.CTkToplevel):
             self._refresh_status()
 
     # --- navigation -----------------------------------------------------
-    def _language_selected(self, display_name):
-        code = language_code(display_name)
-        if code is not None and code != get_language():
-            self.app.change_language(display_name)  # app re-opens the wizard on this page
-
     def next(self):
         if self.page < len(PAGES) - 1:
             self.page += 1

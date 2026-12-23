@@ -138,7 +138,7 @@ class CameraPreview(ctk.CTkFrame):
         self.bind("<Configure>", self._on_resize)
 
     def _on_resize(self, event):
-        width = max(1, min(480, int(event.width / self._get_widget_scaling()) - 24))
+        width = max(1, min(640, int(event.width / self._get_widget_scaling()) - 24))
         self._image_size = (width, max(1, int(width * 9 / 16)))
         self.video.configure(height=self._image_size[1], wraplength=width)
         self.indicators.configure(wraplength=width)
