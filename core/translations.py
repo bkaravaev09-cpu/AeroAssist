@@ -813,7 +813,7 @@ PL.update(
         "wiz_step": "Krok {number}/{total}",
         "wiz_welcome_title": "Witaj w AeroAssist",
         "wiz_welcome_text": (
-            "Ten kreator ustawi język, kamerę i kalibrację. Każdy krok można pominąć "
+            "Ten kreator pomoże ustawić kamerę i kalibrację. Każdy krok można pominąć "
             "i wrócić do niego w Ustawieniach."
         ),
         "wiz_camera_title": "Kamera",
@@ -1137,6 +1137,178 @@ EN.update(
         "tray_voice": "Voice assistant",
         "tray_exit": "Quit program",
         "already_running": "AeroAssist is already running. Look for its icon in the system tray.",
+    }
+)
+
+PL.update(
+    {
+        "tutorial_button": "Samouczek",
+        "tut_title": "Samouczek AeroAssist",
+        "tut_try": "Wypróbuj teraz…",
+        "tut_ok": "Świetnie! ✔",
+        "tut_skip": "Pomiń",
+        "tut_no_face": "Nie widzę Twojej twarzy. Usiądź przed kamerą.",
+        "tut_practice_note": "Tryb ćwiczeń: kliknięcia i przewijanie nie działają naprawdę. Kursor jest ograniczony do tego okna.",
+        "tut_cursor_title": "Ruch kursora",
+        "tut_cursor_text": "Kursor podąża za Twoim nosem. Poruszaj głową w lewo, w prawo, w górę i w dół.",
+        "tut_click_title": "Lewy klik",
+        "tut_click_text": "Mrugnij na chwilę samym lewym okiem (prawe zostaje otwarte).",
+        "tut_double_title": "Podwójny klik",
+        "tut_double_text": "Zamknij lewe oko i trzymaj je ponad 1 sekundę, potem otwórz.",
+        "tut_right_title": "Prawy klik",
+        "tut_right_text": "Mrugnij krótko samym prawym okiem.",
+        "tut_scroll_title": "Przewijanie",
+        "tut_scroll_text": "Zamknij prawe oko i trzymając je zamknięte, unieś lub opuść głowę. Kursor stoi w miejscu.",
+        "tut_voice_title": "Asystent głosowy",
+        "tut_voice_text": "Zamknij oba oczy na ponad 2 sekundy. W prawdziwej pracy usłyszysz sygnał i powiesz polecenie.",
+        "tut_pause_title": "Pauza śledzenia",
+        "tut_pause_text": "Mrugnij 4 razy obiema oczami szybko, jedno po drugim. Śledzenie zatrzyma się. Zawsze możesz też użyć skrótu Ctrl+Shift+F9.",
+        "tut_done_title": "To już wszystko!",
+        "tut_done_text": "Samouczek możesz powtórzyć w każdej chwili przyciskiem „Samouczek”. Lista gestów i poleceń głosowych jest w instrukcji w głównym oknie.",
+        "wiz_tutorial_title": "Samouczek",
+        "wiz_tutorial_text": "Krótki trening: wypróbujesz każdy gest (ruch, kliknięcia, przewijanie, asystent, pauza) bez ryzyka kliknięcia czegokolwiek naprawdę.",
+    }
+)
+
+RU.update(
+    {
+        "tutorial_button": "Обучение",
+        "tut_title": "Обучение AeroAssist",
+        "tut_try": "Попробуйте сейчас…",
+        "tut_ok": "Отлично! ✔",
+        "tut_skip": "Пропустить",
+        "tut_no_face": "Не вижу ваше лицо. Сядьте перед камерой.",
+        "tut_practice_note": "Режим тренировки: клики и прокрутка не выполняются по-настоящему. Курсор ограничен этим окном.",
+        "tut_cursor_title": "Движение курсора",
+        "tut_cursor_text": "Курсор следует за носом. Двигайте головой влево, вправо, вверх и вниз.",
+        "tut_click_title": "Левый клик",
+        "tut_click_text": "Коротко моргните одним левым глазом (правый остаётся открытым).",
+        "tut_double_title": "Двойной клик",
+        "tut_double_text": "Закройте левый глаз и удерживайте дольше секунды, затем откройте.",
+        "tut_right_title": "Правый клик",
+        "tut_right_text": "Коротко моргните одним правым глазом.",
+        "tut_scroll_title": "Прокрутка",
+        "tut_scroll_text": "Закройте правый глаз и, не открывая его, приподнимите или опустите голову. Курсор стоит на месте.",
+        "tut_voice_title": "Голосовой ассистент",
+        "tut_voice_text": "Закройте оба глаза больше чем на 2 секунды. В обычной работе вы услышите сигнал и скажете команду.",
+        "tut_pause_title": "Пауза слежения",
+        "tut_pause_text": "Быстро моргните обоими глазами 4 раза подряд. Слежение остановится. Всегда можно также нажать Ctrl+Shift+F9.",
+        "tut_done_title": "Это всё!",
+        "tut_done_text": "Обучение можно повторить в любой момент кнопкой «Обучение». Список жестов и голосовых команд есть в инструкции в главном окне.",
+        "wiz_tutorial_title": "Обучение",
+        "wiz_tutorial_text": "Короткая тренировка: вы попробуете каждый жест (движение, клики, прокрутка, ассистент, пауза), ничего не нажимая по-настоящему.",
+    }
+)
+
+UK.update(
+    {
+        "tutorial_button": "Навчання",
+        "tut_title": "Навчання AeroAssist",
+        "tut_try": "Спробуйте зараз…",
+        "tut_ok": "Чудово! ✔",
+        "tut_skip": "Пропустити",
+        "tut_no_face": "Не бачу вашого обличчя. Сядьте перед камерою.",
+        "tut_practice_note": "Режим тренування: кліки й прокручування не виконуються насправді. Курсор обмежено цим вікном.",
+        "tut_cursor_title": "Рух курсора",
+        "tut_cursor_text": "Курсор слідує за носом. Рухайте головою вліво, вправо, вгору та вниз.",
+        "tut_click_title": "Лівий клік",
+        "tut_click_text": "Коротко кліпніть одним лівим оком (праве залишається відкритим).",
+        "tut_double_title": "Подвійний клік",
+        "tut_double_text": "Заплющте ліве око й тримайте довше за секунду, потім розплющте.",
+        "tut_right_title": "Правий клік",
+        "tut_right_text": "Коротко кліпніть одним правим оком.",
+        "tut_scroll_title": "Прокручування",
+        "tut_scroll_text": "Заплющте праве око й, не розплющуючи його, підніміть або опустіть голову. Курсор стоїть на місці.",
+        "tut_voice_title": "Голосовий асистент",
+        "tut_voice_text": "Заплющте обидва ока більш ніж на 2 секунди. У звичайній роботі ви почуєте сигнал і скажете команду.",
+        "tut_pause_title": "Пауза стеження",
+        "tut_pause_text": "Швидко кліпніть обома очима 4 рази поспіль. Стеження зупиниться. Завжди можна також натиснути Ctrl+Shift+F9.",
+        "tut_done_title": "Це все!",
+        "tut_done_text": "Навчання можна повторити будь-коли кнопкою «Навчання». Список жестів і голосових команд є в інструкції в головному вікні.",
+        "wiz_tutorial_title": "Навчання",
+        "wiz_tutorial_text": "Коротке тренування: ви спробуєте кожен жест (рух, кліки, прокручування, асистент, пауза), нічого не натискаючи насправді.",
+    }
+)
+
+EN.update(
+    {
+        "tutorial_button": "Tutorial",
+        "tut_title": "AeroAssist tutorial",
+        "tut_try": "Try it now…",
+        "tut_ok": "Great! ✔",
+        "tut_skip": "Skip",
+        "tut_no_face": "I cannot see your face. Sit in front of the camera.",
+        "tut_practice_note": "Practice mode: clicks and scrolling are not really performed. The cursor is confined to this window.",
+        "tut_cursor_title": "Moving the cursor",
+        "tut_cursor_text": "The cursor follows your nose. Move your head left, right, up and down.",
+        "tut_click_title": "Left click",
+        "tut_click_text": "Briefly blink with the left eye only (keep the right eye open).",
+        "tut_double_title": "Double click",
+        "tut_double_text": "Close the left eye and hold it for more than a second, then open it.",
+        "tut_right_title": "Right click",
+        "tut_right_text": "Briefly blink with the right eye only.",
+        "tut_scroll_title": "Scrolling",
+        "tut_scroll_text": "Close the right eye and, keeping it closed, raise or lower your head. The cursor stays in place.",
+        "tut_voice_title": "Voice assistant",
+        "tut_voice_text": "Close both eyes for more than 2 seconds. In normal use you will hear a beep and say a command.",
+        "tut_pause_title": "Pause tracking",
+        "tut_pause_text": "Quickly blink with both eyes 4 times in a row. Tracking stops. You can always use Ctrl+Shift+F9 too.",
+        "tut_done_title": "That's all!",
+        "tut_done_text": "You can repeat the tutorial any time with the “Tutorial” button. The list of gestures and voice commands is in the instructions in the main window.",
+        "wiz_tutorial_title": "Tutorial",
+        "wiz_tutorial_text": "A short practice: you will try every gesture (movement, clicks, scrolling, assistant, pause) without really clicking anything.",
+    }
+)
+
+PL.update(
+    {
+        "tut_practice_note": "Tryb ćwiczeń: prawy klik, przewijanie, asystent i pauza nie działają naprawdę. Lewe mrugnięcie klika normalnie, więc możesz nim naciskać przyciski. Kursor jest ograniczony do tego okna. Klawisz Esc zamyka samouczek.",
+        "tut_stuck": "Nie wychodzi? Naciśnij „Pomiń” (mrugnij lewym okiem na przycisku) albo klawisz Esc.",
+    }
+)
+
+RU.update(
+    {
+        "tut_practice_note": "Режим тренировки: правый клик, прокрутка, ассистент и пауза не выполняются по-настоящему. Левое моргание кликает как обычно, им можно нажимать кнопки. Курсор ограничен этим окном. Клавиша Esc закрывает обучение.",
+        "tut_stuck": "Не получается? Нажмите «Пропустить» (моргните левым глазом на кнопке) или клавишу Esc.",
+    }
+)
+
+UK.update(
+    {
+        "tut_practice_note": "Режим тренування: правий клік, прокручування, асистент і пауза не виконуються насправді. Ліве кліпання клікає як зазвичай, ним можна натискати кнопки. Курсор обмежено цим вікном. Клавіша Esc закриває навчання.",
+        "tut_stuck": "Не виходить? Натисніть «Пропустити» (кліпніть лівим оком на кнопці) або клавішу Esc.",
+    }
+)
+
+EN.update(
+    {
+        "tut_practice_note": "Practice mode: right click, scrolling, the assistant and pause are not really performed. A left wink clicks normally, so you can press buttons with it. The cursor is confined to this window. The Esc key closes the tutorial.",
+        "tut_stuck": "Not working? Press “Skip” (wink the left eye over the button) or the Esc key.",
+    }
+)
+
+PL.update(
+    {
+        "escape_hint": "Wyjście awaryjne: klawisz Esc lub skrót Ctrl+Shift+F9 zamyka to okno i wyłącza śledzenie."
+    }
+)
+
+RU.update(
+    {
+        "escape_hint": "Аварийный выход: клавиша Esc или Ctrl+Shift+F9 закрывает это окно и выключает слежение."
+    }
+)
+
+UK.update(
+    {
+        "escape_hint": "Аварійний вихід: клавіша Esc або Ctrl+Shift+F9 закриває це вікно та вимикає стеження."
+    }
+)
+
+EN.update(
+    {
+        "escape_hint": "Emergency exit: the Esc key or Ctrl+Shift+F9 closes this window and switches tracking off."
     }
 )
 

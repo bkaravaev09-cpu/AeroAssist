@@ -28,6 +28,7 @@ class CalibrationWizard(ctk.CTkToplevel):
         self.attributes("-topmost", True)
         self.resizable(False, False)
         self.protocol("WM_DELETE_WINDOW", self.cancel)
+        self.bind("<Escape>", lambda event: self.cancel())
         self._reset_state()
         self._build_ui()
         self._show_stage()

@@ -23,7 +23,17 @@ def apply_icon(window):
         except Exception:
             logger.debug("Unable to set the window icon", exc_info=True)
 
+    def take_focus():
+        # Esc must work at once: with head control nothing else may be clickable.
+        try:
+            if window.winfo_exists():
+                window.focus_force()
+        except Exception:
+            logger.debug("Unable to focus the window", exc_info=True)
+
     try:
         window.after(300, set_icon)
+        if hasattr(window, "protocol") and hasattr(window, "transient"):
+            window.after(350, take_focus)
     except Exception:
         logger.debug("Unable to schedule the window icon", exc_info=True)

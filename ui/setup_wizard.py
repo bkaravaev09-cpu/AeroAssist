@@ -1,13 +1,13 @@
-"""First-run wizard: language, camera, eye calibration and cursor calibration."""
+"""First-run wizard: camera, eye calibration and cursor calibration."""
 
 import customtkinter as ctk
 
 from core.hotkey import HOTKEY_LABEL
-from core.i18n import LANGUAGES, get_language, language_code, language_name, t
+from core.i18n import t
 from ui.camera_picker import CameraPicker
 from ui.icon import apply_icon
 
-PAGES = ("welcome", "camera", "eyes", "cursor", "done")
+PAGES = ("welcome", "camera", "eyes", "cursor", "tutorial", "done")
 
 
 class SetupWizard(ctk.CTkToplevel):
@@ -21,6 +21,7 @@ class SetupWizard(ctk.CTkToplevel):
         self.geometry("560x430")
         self.resizable(False, False)
         self.protocol("WM_DELETE_WINDOW", self.finish)
+        self.bind("<Escape>", lambda event: self.finish())
         apply_icon(self)
         self._content = None
         self._render()
@@ -44,6 +45,9 @@ class SetupWizard(ctk.CTkToplevel):
             fill="x", pady=(0, 12)
         )
         self.status = ctk.CTkLabel(frame, text="", wraplength=500, justify="left", anchor="w")
+        ctk.CTkLabel(
+            frame, text=t("escape_hint"), text_color="gray", wraplength=500, justify="left"
+        ).pack(side="bottom", anchor="w", pady=(0, 6))
         getattr(self, f"_page_{name}")(frame)
         self.status.pack(fill="x", pady=6)
         self._refresh_status()
@@ -61,11 +65,7 @@ class SetupWizard(ctk.CTkToplevel):
 
     # --- pages ----------------------------------------------------------
     def _page_welcome(self, frame):
-        menu = ctk.CTkOptionMenu(
-            frame, values=list(LANGUAGES.values()), command=self._language_selected, width=200
-        )
-        menu.set(language_name(get_language()))
-        menu.pack(anchor="w")
+        pass
 
     def _page_camera(self, frame):
         CameraPicker(frame, self.app).pack(fill="x")
@@ -77,6 +77,11 @@ class SetupWizard(ctk.CTkToplevel):
 
     def _page_cursor(self, frame):
         ctk.CTkButton(frame, text=t("calib_start"), command=self.app.open_calibration).pack(
+            anchor="w"
+        )
+
+    def _page_tutorial(self, frame):
+        ctk.CTkButton(frame, text=t("tutorial_button"), command=self.app.open_tutorial).pack(
             anchor="w"
         )
 
@@ -102,11 +107,6 @@ class SetupWizard(ctk.CTkToplevel):
             self._refresh_status()
 
     # --- navigation -----------------------------------------------------
-    def _language_selected(self, display_name):
-        code = language_code(display_name)
-        if code is not None and code != get_language():
-            self.app.change_language(display_name)  # app re-opens the wizard on this page
-
     def next(self):
         if self.page < len(PAGES) - 1:
             self.page += 1

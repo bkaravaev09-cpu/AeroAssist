@@ -2,4 +2,4 @@
 
 APP_NAME = "AeroAssist"
 __version__ = "1.0.0"
-PUBLISHER = "AeroAssist"
+PUBLISHER = "Bohdan Karavaiev, Kira Bevziuk"

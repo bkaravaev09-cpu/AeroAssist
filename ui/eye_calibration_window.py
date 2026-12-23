@@ -15,9 +15,11 @@ from core.i18n import t
 from ui.icon import apply_icon
 
 logger = logging.getLogger(__name__)
-WAIT_SECONDS = 4.0
-OPEN_SETTLE, OPEN_COLLECT = 1.0, 3.0
-CLOSED_SETTLE, CLOSED_COLLECT = 1.2, 2.5
+# Generous times: closed eyes cannot watch a countdown, so the user gets a few
+# seconds to react to each beep before samples are taken.
+WAIT_SECONDS = 8.0
+OPEN_SETTLE, OPEN_COLLECT = 2.0, 5.0
+CLOSED_SETTLE, CLOSED_COLLECT = 3.0, 5.0
 
 
 def default_beep(frequency):
@@ -55,6 +57,9 @@ class EyeCalibrationWindow(ctk.CTkToplevel):
         self.heading.pack(pady=(16, 8))
         self.status = ctk.CTkLabel(self, text="", wraplength=470, justify="left")
         self.status.pack(padx=16, pady=8, fill="x")
+        ctk.CTkLabel(self, text=t("escape_hint"), text_color="gray", wraplength=470).pack(
+            side="bottom", pady=(0, 10)
+        )
         self.progress = ctk.CTkProgressBar(self)
         self.progress.set(0)
         self.progress.pack(padx=24, pady=8, fill="x")

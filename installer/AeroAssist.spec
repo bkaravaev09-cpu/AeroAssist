@@ -6,11 +6,16 @@ from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
 
 root = Path(SPECPATH).parent
 
-datas = [(str(root / "assets"), "assets")]
+model = root / "models" / "vosk-pl"
+if not model.is_dir():
+    raise SystemExit("Speech model missing: run  python scripts/get_speech_model.py")
+
+datas = [(str(root / "assets"), "assets"), (str(model), "models/vosk-pl")]
+datas += collect_data_files("vosk")
 datas += collect_data_files("customtkinter")
 datas += collect_data_files("mediapipe", includes=["modules/**/*.tflite", "modules/**/*.binarypb",
                                                    "modules/**/*.txt", "python/**/*.binarypb"])
-binaries = collect_dynamic_libs("mediapipe")
+binaries = collect_dynamic_libs("mediapipe") + collect_dynamic_libs("vosk")
 
 a = Analysis(
     [str(root / "main.py")],
